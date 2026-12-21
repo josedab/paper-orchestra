@@ -155,6 +155,8 @@ These limits are constants in `utils/llm/_copilot.py`.
 *   `TURN_TIMEOUT_S = 900`. A call that runs longer than 15 minutes is aborted and retried.
 *   Each model runs at its default reasoning effort.
 
+If the Copilot runtime exits or stops answering, PaperOrchestra stops it and starts a new one, which checks the login and the model list again. Calls caught on the old runtime fail that attempt and retry on the new one.
+
 Copilot calls follow the retry policy that every provider shares. A call gets up to 5 attempts, with waits of 0, 5, 10 and 20 seconds between them. When the service asks for a longer wait, the call waits that long, up to 5 minutes, and a request to wait longer than that fails the call. Errors that a retry cannot fix, such as a bad request, missing access or a token limit, stop at once.
 
 ### Billing

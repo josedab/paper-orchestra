@@ -95,14 +95,15 @@ def test_each_turn_gets_a_fresh_session_with_only_the_callers_instructions(
     assert provider.complete("gpt-5", terse) == "ok"
     assert provider.complete("gpt-5", ask("Hi.")) == "ok"
 
-    base_directory = fake.base_directories[0]
-    assert Path(base_directory).parent == Path(tempfile.gettempdir())
-    assert Path(base_directory).name.startswith("paper-orchestra-copilot-")
+    runtime_directory = Path(fake.base_directories[0])
+    assert runtime_directory.name.startswith("runtime-")
+    assert runtime_directory.parent.name.startswith("paper-orchestra-copilot-")
+    assert runtime_directory.parent.parent == Path(tempfile.gettempdir())
     isolated = {
         "model": "gpt-5",
         "tools": {"available_tools": []},
         "state": {"infinite_sessions": {"enabled": False}},
-        "working_directory": base_directory,
+        "working_directory": str(runtime_directory),
     }
     assert fake.created == [
         {**isolated, "system_message": {"mode": "replace", "content": "Be terse."}},
@@ -373,8 +374,8 @@ def test_a_hung_turn_that_cannot_be_aborted_restarts_the_runtime(
     with pytest.raises(ProviderError, match="Timeout after 0.05s"):
         provider.complete("gpt-5", ask("Hi."))
 
-    assert fake.count("force_stop") == 1
-    assert fake.deleted == ["session-1"]
+    assert eventually(lambda: fake.count("force_stop") == 1)
+    assert fake.deleted == []
     fake.gate.set()
     assert provider.complete("gpt-5", ask("Again.")) == "ok"
     assert fake.spawns == 2
@@ -394,7 +395,7 @@ def test_a_runtime_that_cannot_open_a_session_is_restarted(
             provider.complete("gpt-5", ask("Hi."))
 
     assert caught.value.permanent is False
-    assert fake.count("force_stop") == 1
+    assert eventually(lambda: fake.count("force_stop") == 1)
     fake.session_gate.set()
     assert provider.complete("gpt-5", ask("Again.")) == "ok"
     assert fake.spawns == 2
@@ -486,20 +487,24 @@ def test_a_runtime_that_crashed_mid_turn_is_restarted_by_the_next_turn(
     assert caught.value is crash
     assert provider.complete("gpt-5", ask("Again.")) == "ok"
     assert fake.spawns == 2
-    assert len(fake.base_directories) == 1
+    assert len(fake.base_directories) == 2
 
 
-def test_a_runtime_that_exited_while_idle_is_restarted_by_the_next_turn(
-    make_provider,
+def test_a_runtime_that_exited_while_idle_costs_one_immediate_retry(
+    monkeypatch, make_provider
 ):
     fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
-    assert provider.complete("gpt-5", ask("Hi.")) == "ok"
+    sleeps = []
+    monkeypatch.setitem(_core._instances, "copilot", provider)
+    monkeypatch.setattr(_core, "_sleep", sleeps.append)
+    assert llm.generate("copilot:gpt-5", "Hi.") == "ok"
 
     fake.crash()
 
-    assert provider.complete("gpt-5", ask("Again.")) == "ok"
-    assert fake.spawns == 2
+    assert llm.generate("copilot:gpt-5", "Again.") == "ok"
+    assert sleeps == []
+    assert fake.spawns == fake.count("get_auth_status") == 2
 
 
 def test_a_replacement_runtime_refreshes_the_login_check_and_the_model_list(
@@ -546,8 +551,8 @@ def test_a_session_that_cannot_be_deleted_retires_the_runtime(make_provider):
     for n in range(6):
         assert provider.complete("gpt-5", ask(f"Call {n}.")) == "ok"
 
+    assert eventually(lambda: fake.finished.count("force_stop") == 6)
     assert fake.sessions == {}
-    assert fake.count("force_stop") == 6
 
 
 def test_close_lets_a_turn_in_flight_delete_its_session_before_stopping(

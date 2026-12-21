@@ -1,10 +1,12 @@
 import asyncio
 import base64
 import concurrent.futures
+import contextlib
 import os
 import shutil
 import tempfile
 import threading
+from dataclasses import dataclass
 from importlib.util import find_spec
 from typing import Any, Callable
 
@@ -25,17 +27,9 @@ START_TIMEOUT_S = 300.0
 STOP_TIMEOUT_S = 30.0
 FORCE_STOP_TIMEOUT_S = 10.0
 CLEANUP_TIMEOUT_S = 10.0
-STUCK_LOOP_TIMEOUT_S = (
-    START_TIMEOUT_S
-    + TURN_TIMEOUT_S
-    + STOP_TIMEOUT_S
-    + FORCE_STOP_TIMEOUT_S
-    + 2 * CLEANUP_TIMEOUT_S
-    + 30
-)
-SHUTDOWN_TIMEOUT_S = (
-    2 * (STOP_TIMEOUT_S + FORCE_STOP_TIMEOUT_S) + CLEANUP_TIMEOUT_S + 5
-)
+CLEANUP_BUDGET_S = STOP_TIMEOUT_S + FORCE_STOP_TIMEOUT_S + 2 * CLEANUP_TIMEOUT_S
+STUCK_LOOP_TIMEOUT_S = START_TIMEOUT_S + TURN_TIMEOUT_S + CLEANUP_BUDGET_S + 30
+SHUTDOWN_TIMEOUT_S = 3 * CLEANUP_BUDGET_S + 5
 NEUTRAL_SYSTEM_MESSAGE = "Follow the user's instructions."
 PERMANENT_STATUS_CODES = frozenset({400, 401, 402, 403, 404, 413, 422})
 # The runtime leaves out images of any other type and tells the model it did.
@@ -69,6 +63,16 @@ def sdk_client_factory(base_directory: str) -> Any:
     )
 
 
+@dataclass(eq=False)
+class _Generation:
+    client: Any
+    directory: str
+    models: dict[str, Any]
+    # The SDK starts a stopped client again when asked to create, delete or ping,
+    # so nothing but force_stop() touches a retired generation's client.
+    retired: bool = False
+
+
 class CopilotProvider:
     def __init__(self, client_factory: Callable[[str], Any] = sdk_client_factory):
         if client_factory is sdk_client_factory and find_spec("copilot") is None:
@@ -81,20 +85,22 @@ class CopilotProvider:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._base_directory: str | None = None
-        self._ready_lock: asyncio.Lock | None = None
         self._tasks: set[asyncio.Task] = set()
-        self._client: Any = None
-        self._connection: Any = None
-        self._models: dict[str, Any] = {}
+        self._cleanups: set[asyncio.Task] = set()
+        self._starting: asyncio.Task | None = None
+        self._generation: _Generation | None = None
         self._login: tuple[str, str] | None = None
 
     def complete(self, model: str, request: TextRequest) -> str:
-        models = self._call(self._ready(), STUCK_LOOP_TIMEOUT_S)
-        info = models.get(model)
+        generation = self._call(self._ready(), STUCK_LOOP_TIMEOUT_S)
+        if model not in generation.models:
+            # The list may come from a runtime that died after reading it.
+            generation = self._call(self._recheck(generation), STUCK_LOOP_TIMEOUT_S)
+        info = generation.models.get(model)
         if info is None:
             raise ConfigError(
                 f"copilot:{model} is not available to this Copilot account. "
-                f"Available: {', '.join(sorted(models))}."
+                f"Available: {', '.join(sorted(generation.models))}."
             )
         ref = ModelRef("copilot", model)
         supports = getattr(getattr(info, "capabilities", None), "supports", None)
@@ -121,7 +127,7 @@ class CopilotProvider:
         with self._slots:
             try:
                 return self._call(
-                    self._turn(model, request.system, prompt, attachments),
+                    self._turn(generation, model, request.system, prompt, attachments),
                     STUCK_LOOP_TIMEOUT_S,
                 )
             except Exception as error:
@@ -173,7 +179,6 @@ class CopilotProvider:
                 self._base_directory = tempfile.mkdtemp(
                     prefix="paper-orchestra-copilot-"
                 )
-                self._ready_lock = asyncio.Lock()
                 self._loop = asyncio.new_event_loop()
                 self._loop.set_default_executor(
                     concurrent.futures.ThreadPoolExecutor(thread_name_prefix="copilot")
@@ -199,43 +204,60 @@ class CopilotProvider:
         finally:
             self._tasks.discard(task)
 
-    async def _ready(self) -> dict[str, Any]:
-        async with self._ready_lock:
-            if self._client is None:
-                self._client = self._new_client()
-            client = self._client
-            try:
-                async with asyncio.timeout(START_TIMEOUT_S):
-                    # start() restarts a runtime that exited or lost its connection,
-                    # and returns at once otherwise.
-                    await client.start()
-                    # The SDK makes a new rpc object for every connection.
-                    connection = client.rpc
-                    if connection is not self._connection:
-                        await self._check(client)
-                        self._connection = connection
-            except BaseException as error:
-                self._client = self._connection = None
-                await _stop(client)
-                if isinstance(error, TimeoutError):
-                    raise ProviderError(
-                        "Copilot did not start in time.", permanent=False
-                    ) from None
-                if not isinstance(error, Exception) or isinstance(
-                    error, (ConfigError, ProviderError)
-                ):
-                    raise
-                classified = _classify(error)
-                if classified is error:
-                    raise ProviderError(
-                        f"Copilot did not start: {error}", permanent=False
-                    ) from error
-                raise classified from error
-            return self._models
+    def _cleanup(self, coroutine: Any) -> asyncio.Task:
+        # Cleanup is never cancelled. close() waits for it before stopping the loop.
+        task = asyncio.ensure_future(coroutine)
+        self._cleanups.add(task)
+        task.add_done_callback(self._cleanups.discard)
+        return task
 
-    def _new_client(self) -> Any:
+    async def _ready(self) -> _Generation:
+        if self._generation is not None:
+            return self._generation
+        if self._starting is None:
+            self._starting = asyncio.ensure_future(self._start())
+        return await asyncio.shield(self._starting)
+
+    async def _recheck(self, generation: _Generation) -> _Generation:
+        await self._retire_if_dead(generation)
+        return await self._ready()
+
+    async def _start(self) -> _Generation:
+        client = None
         try:
-            return self._client_factory(self._base_directory)
+            async with asyncio.timeout(START_TIMEOUT_S):
+                # Building the client can download the runtime.
+                client, directory = await asyncio.to_thread(
+                    self._new_client, self._base_directory
+                )
+                await client.start()
+                status = await client.get_auth_status()
+                if not status.is_authenticated:
+                    raise ConfigError(NOT_AUTHENTICATED)
+                models = {
+                    model.id: model
+                    for model in await client.list_models()
+                    if _enabled(model)
+                }
+        except BaseException as error:
+            if client is not None:
+                await asyncio.shield(self._cleanup(_stop(client)))
+            failure = _start_failure(error)
+            if failure is error:
+                raise
+            raise failure from error
+        finally:
+            self._starting = None
+        if (status.login, status.auth_type) != self._login:
+            self._login = (status.login, status.auth_type)
+            print(f"Using GitHub Copilot as {status.login} ({status.auth_type}).")
+        self._generation = _Generation(client, directory, models)
+        return self._generation
+
+    def _new_client(self, base_directory: str) -> tuple[Any, str]:
+        directory = tempfile.mkdtemp(prefix="runtime-", dir=base_directory)
+        try:
+            return self._client_factory(directory), directory
         except ConfigError:
             raise
         except Exception as error:
@@ -243,28 +265,22 @@ class CopilotProvider:
                 f"Could not set up the Copilot runtime: {error}"
             ) from error
 
-    async def _check(self, client: Any) -> None:
-        status = await client.get_auth_status()
-        if not status.is_authenticated:
-            raise ConfigError(NOT_AUTHENTICATED)
-        self._models = {
-            model.id: model for model in await client.list_models() if _enabled(model)
-        }
-        if (status.login, status.auth_type) != self._login:
-            self._login = (status.login, status.auth_type)
-            print(f"Using GitHub Copilot as {status.login} ({status.auth_type}).")
-
     async def _turn(
         self,
+        generation: _Generation,
         model: str,
         system: str | None,
         prompt: str,
         attachments: list[dict],
     ) -> str:
-        client = self._client
+        if generation is not self._generation:
+            raise ProviderError(
+                "The Copilot runtime was replaced while the call waited.",
+                permanent=False,
+            )
         try:
             async with asyncio.timeout(START_TIMEOUT_S):
-                session = await client.create_session(
+                session = await generation.client.create_session(
                     model=model,
                     system_message={
                         "mode": "replace",
@@ -272,29 +288,31 @@ class CopilotProvider:
                     },
                     tools={"available_tools": []},
                     state={"infinite_sessions": {"enabled": False}},
-                    working_directory=self._base_directory,
+                    working_directory=generation.directory,
                 )
         except TimeoutError:
-            await _quietly(client.force_stop(), FORCE_STOP_TIMEOUT_S)
+            self._retire(generation)
             raise ProviderError(
                 "The Copilot runtime did not open a session in time.", permanent=False
             ) from None
-        retire = False
+        except Exception:
+            await self._retire_if_dead(generation)
+            raise
+        timed_out = False
         try:
             event = await session.send_and_wait(
                 prompt, attachments=attachments or None, timeout=TURN_TIMEOUT_S
             )
         except TimeoutError:
-            # The SDK timeout stops the wait, not the agent's turn.
-            retire = not await _quietly(session.abort(), CLEANUP_TIMEOUT_S)
+            timed_out = True
+            raise
+        except Exception:
+            await self._retire_if_dead(generation)
             raise
         finally:
-            deleted = await asyncio.shield(
-                _quietly(client.delete_session(session.session_id), CLEANUP_TIMEOUT_S)
+            await asyncio.shield(
+                self._cleanup(self._close_session(generation, session, timed_out))
             )
-            # The SDK keeps a session registered until a delete succeeds.
-            if retire or not deleted:
-                await _quietly(client.force_stop(), FORCE_STOP_TIMEOUT_S)
         content = getattr(getattr(event, "data", None), "content", None)
         if not content:
             raise ProviderError(
@@ -302,18 +320,53 @@ class CopilotProvider:
             )
         return content
 
+    async def _close_session(
+        self, generation: _Generation, session: Any, abort: bool
+    ) -> None:
+        # The SDK timeout stops the wait, not the agent's turn.
+        if abort and not generation.retired:
+            if not await _quietly(session.abort(), CLEANUP_TIMEOUT_S):
+                self._retire(generation)
+        # The SDK keeps a session registered until a delete succeeds.
+        if not generation.retired and not await _quietly(
+            generation.client.delete_session(session.session_id), CLEANUP_TIMEOUT_S
+        ):
+            self._retire(generation)
+
+    async def _retire_if_dead(self, generation: _Generation) -> None:
+        if not generation.retired and not await _quietly(
+            generation.client.ping(), CLEANUP_TIMEOUT_S
+        ):
+            self._retire(generation)
+
+    def _retire(self, generation: _Generation) -> None:
+        if generation.retired:
+            return
+        generation.retired = True
+        if self._generation is generation:
+            self._generation = None
+        self._cleanup(_quietly(generation.client.force_stop(), FORCE_STOP_TIMEOUT_S))
+
     async def _shutdown(self) -> None:
-        tasks = list(self._tasks)
-        for task in tasks:
+        work = list(self._tasks)
+        if self._starting is not None:
+            work.append(self._starting)
+        for task in work:
             task.cancel()
-        if tasks:
-            await asyncio.wait(
-                tasks,
-                timeout=STOP_TIMEOUT_S + FORCE_STOP_TIMEOUT_S + CLEANUP_TIMEOUT_S,
-            )
-        client, self._client, self._connection = self._client, None, None
-        if client is not None:
-            await _stop(client)
+        if work:
+            await asyncio.wait(work, timeout=CLEANUP_BUDGET_S)
+        await self._drain()
+        generation, self._generation = self._generation, None
+        if generation is not None:
+            generation.retired = True
+            self._cleanup(_stop(generation.client))
+            await self._drain()
+
+    async def _drain(self) -> None:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(CLEANUP_BUDGET_S):
+                while self._cleanups:
+                    await asyncio.wait(set(self._cleanups))
 
 
 def _serve(loop: asyncio.AbstractEventLoop) -> None:
@@ -322,8 +375,11 @@ def _serve(loop: asyncio.AbstractEventLoop) -> None:
 
 
 async def _quietly(awaitable, timeout: float) -> bool:
+    # On 3.11, wait_for() starts the call in a new task on a later pass of the loop,
+    # by which time the caller's retired check may be stale.
     try:
-        await asyncio.wait_for(awaitable, timeout)
+        async with asyncio.timeout(timeout):
+            await awaitable
     except Exception:
         return False
     return True
@@ -332,6 +388,19 @@ async def _quietly(awaitable, timeout: float) -> bool:
 async def _stop(client: Any) -> None:
     if not await _quietly(client.stop(), STOP_TIMEOUT_S):
         await _quietly(client.force_stop(), FORCE_STOP_TIMEOUT_S)
+
+
+def _start_failure(error: BaseException) -> BaseException:
+    if isinstance(error, TimeoutError):
+        return ProviderError("Copilot did not start in time.", permanent=False)
+    if not isinstance(error, Exception) or isinstance(
+        error, (ConfigError, ProviderError)
+    ):
+        return error
+    classified = _classify(error)
+    if classified is error:
+        return ProviderError(f"Copilot did not start: {error}", permanent=False)
+    return classified
 
 
 def _enabled(model: Any) -> bool:
