@@ -18,6 +18,22 @@ RATERS = {
     "lit_review": lambda pdf: lit_review_quality.rate_single_paper(pdf),
     "sxs_lit_review": lambda pdf: sxs_lit_review_quality.rate_sxs_lit_review("a", "b"),
 }
+BATCHES = {
+    "lit_review": lambda papers: lit_review_quality.perform_batch_rating(
+        {"paper1": str(papers / "paper1" / "latex_writeup" / "final_paper.pdf")},
+        str(papers.parent / "ratings.json"),
+        max_workers=1,
+    ),
+    "gt_citations": lambda papers: citation_f1.generate_gt_citations_batch(
+        str(papers),
+        "raw_materials",
+        max_workers=1,
+        evaluator_log_folder=str(papers.parent),
+    ),
+    "citation_f1": lambda papers: citation_f1.review_citation_f1_batch(
+        str(papers), max_workers=1
+    ),
+}
 
 
 @pytest.fixture
@@ -38,6 +54,21 @@ def pdf(tmp_path):
     path = tmp_path / "paper.pdf"
     path.write_bytes(b"%PDF-1.4")
     return str(path)
+
+
+@pytest.fixture
+def stubbed_citation_steps(monkeypatch):
+    monkeypatch.setattr(citation_f1, "load_paper", lambda pdf, num_pages: "paper text")
+    monkeypatch.setattr(
+        citation_f1.ReferenceF1V1Evaluator,
+        "_clean_text_to_list",
+        lambda evaluator, raw_text: ([], []),
+    )
+    monkeypatch.setattr(
+        citation_f1.ReferenceF1V1Evaluator,
+        "_get_ids_for_ref_list",
+        lambda evaluator, titles, filler: (set(), [], []),
+    )
 
 
 @pytest.mark.parametrize("rater", RATERS)
@@ -74,27 +105,30 @@ def test_reference_extraction_raises_a_config_error(failing_model, monkeypatch):
         pdf_utils.get_paper_references_from_pdf("paper.pdf", "bogus:model")
 
 
-def test_citation_f1_writes_no_ground_truth_cache_after_a_config_error(
-    failing_model, monkeypatch, tmp_path
+@pytest.mark.parametrize(
+    "error",
+    [
+        llm.ConfigError("Missing GEMINI_API_KEY."),
+        pytest.param(
+            llm.CallFailed(MODEL, 5, False, "503"),
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="_get_citation_priorities turns a failed call into empty priorities",
+            ),
+        ),
+    ],
+    ids=["config_error", "call_failed"],
+)
+def test_citation_f1_writes_no_ground_truth_cache_after_failed_priorities(
+    failing_model, stubbed_citation_steps, monkeypatch, tmp_path, error
 ):
-    failing_model.error = llm.ConfigError("Missing GEMINI_API_KEY.")
+    failing_model.error = error
     monkeypatch.setattr(
         citation_f1, "get_paper_references_from_pdf", lambda pdf, model_name: ""
     )
-    monkeypatch.setattr(citation_f1, "load_paper", lambda pdf, num_pages: "paper text")
-    monkeypatch.setattr(
-        citation_f1.ReferenceF1V1Evaluator,
-        "_clean_text_to_list",
-        lambda evaluator, raw_text: ([], []),
-    )
-    monkeypatch.setattr(
-        citation_f1.ReferenceF1V1Evaluator,
-        "_get_ids_for_ref_list",
-        lambda evaluator, titles, filler: (set(), [], []),
-    )
     cache = tmp_path / "ground_truth.json"
 
-    with pytest.raises(llm.ConfigError, match="GEMINI_API_KEY"):
+    with pytest.raises(type(error)):
         citation_f1.get_citation_f1_metrics(
             "original.pdf",
             "generated.pdf",
@@ -103,3 +137,78 @@ def test_citation_f1_writes_no_ground_truth_cache_after_a_config_error(
         )
 
     assert not cache.exists()
+
+
+@pytest.mark.xfail(
+    strict=True, reason="get_paper_references_from_pdf turns a failed call into None"
+)
+@pytest.mark.parametrize(
+    "error",
+    [llm.CallFailed(MODEL, 1, True, "400"), llm.CallFailed(MODEL, 5, False, "503")],
+    ids=["permanent", "transient"],
+)
+def test_citation_f1_writes_no_ground_truth_cache_after_a_failed_extraction(
+    failing_model, stubbed_citation_steps, monkeypatch, tmp_path, error
+):
+    failing_model.error = error
+    monkeypatch.setattr(pdf_utils, "load_paper", lambda pdf_path: "paper text")
+    cache = tmp_path / "ground_truth.json"
+
+    with pytest.raises(llm.CallFailed):
+        citation_f1.get_citation_f1_metrics(
+            "original.pdf",
+            "generated.pdf",
+            log_folder=str(tmp_path),
+            gt_cache_path=str(cache),
+        )
+
+    assert not cache.exists()
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a ground truth without references is cached as empty"
+)
+def test_citation_f1_raises_when_the_ground_truth_pdf_yields_no_references(
+    stubbed_citation_steps, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        citation_f1, "get_paper_references_from_pdf", lambda pdf, model_name: None
+    )
+    monkeypatch.setattr(llm, "generate", lambda model, parts, **kwargs: {})
+    cache = tmp_path / "ground_truth.json"
+
+    with pytest.raises(RuntimeError, match="original.pdf"):
+        citation_f1.get_citation_f1_metrics(
+            "original.pdf",
+            "generated.pdf",
+            log_folder=str(tmp_path),
+            gt_cache_path=str(cache),
+        )
+
+    assert not cache.exists()
+
+
+@pytest.mark.xfail(
+    strict=True, reason="the batch handlers swallow a ConfigError per item"
+)
+@pytest.mark.parametrize("batch", BATCHES)
+def test_a_batch_stops_on_a_config_error(failing_model, monkeypatch, tmp_path, batch):
+    failing_model.error = llm.ConfigError("Missing GEMINI_API_KEY.")
+    monkeypatch.setattr(pdf_utils, "load_paper", lambda pdf_path: "paper text")
+    monkeypatch.setattr(citation_f1, "tqdm", lambda iterable, **kwargs: iterable)
+    monkeypatch.setattr(
+        lit_review_quality,
+        "tqdm",
+        SimpleNamespace(tqdm=lambda iterable, **kwargs: iterable),
+    )
+    papers = tmp_path / "papers"
+    for name in (
+        "paper1.pdf",
+        "raw_materials/original_paper.pdf",
+        "latex_writeup/final_paper.pdf",
+    ):
+        (papers / "paper1" / name).parent.mkdir(parents=True, exist_ok=True)
+        (papers / "paper1" / name).write_bytes(b"%PDF-1.4")
+
+    with pytest.raises(llm.ConfigError, match="GEMINI_API_KEY"):
+        BATCHES[batch](papers)
