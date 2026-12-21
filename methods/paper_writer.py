@@ -109,7 +109,7 @@ def _stages(run: _PaperRun):
         ),
         Stage(
             name="plotting",
-            version="1",
+            version="2",
             inputs={
                 name: osp.join(run.materials_dir, name)
                 for name in sorted(os.listdir(run.materials_dir))
