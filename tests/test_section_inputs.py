@@ -70,3 +70,29 @@ def test_absent_figures_info_means_no_figures(paper, tmp_path, prompts):
     [parts] = prompts
     assert "No figures provided." in parts[0]
     assert len(parts) == 1
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="a corrupt or misshapen input reaches the model or reads as empty",
+)
+@pytest.mark.parametrize(
+    "corrupt, text",
+    [
+        ("outline", "{not json"),
+        ("outline", "[]"),
+        ("citation_map", "null"),
+        ("citation_map", "[]"),
+        ("figures_info", "null"),
+        ("figures_info", "{}"),
+    ],
+)
+def test_an_input_of_the_wrong_shape_raises_before_any_model_call(
+    paper, tmp_path, prompts, corrupt, text
+):
+    Path(getattr(paper, corrupt)).write_text(text)
+
+    with pytest.raises(ValueError):
+        write_sections(paper, tmp_path / "draft.tex")
+
+    assert prompts == []
