@@ -244,10 +244,18 @@ def test_an_unauthenticated_runtime_is_stopped_and_the_error_names_the_token(
         provider.complete("gpt-5", ask("Hi."))
 
     assert "Set COPILOT_GITHUB_TOKEN" in str(caught.value)
-    assert '"$(env -u GITHUB_TOKEN gh auth token)"' in str(caught.value)
+    assert '"$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token)"' in str(caught.value)
     assert fake.count("stop") == 1
     assert fake.created == []
     assert capsys.readouterr().out == ""
+
+
+def test_documented_gh_auth_token_commands_ignore_both_token_variables():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    commands = re.findall(r"\$\(([^)]*gh auth token)\)", readme)
+    commands += re.findall(r"\$\(([^)]*gh auth token)\)", _copilot.NOT_AUTHENTICATED)
+    assert len(commands) >= 2
+    assert set(commands) == {"env -u GH_TOKEN -u GITHUB_TOKEN gh auth token"}
 
 
 def test_the_login_line_prints_once(make_provider, capsys):

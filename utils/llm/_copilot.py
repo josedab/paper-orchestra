@@ -46,7 +46,7 @@ SDK_MISSING = (
 NOT_AUTHENTICATED = (
     "GitHub Copilot is not authenticated. Set COPILOT_GITHUB_TOKEN to a GitHub "
     "token with Copilot access, for example: "
-    'export COPILOT_GITHUB_TOKEN="$(env -u GITHUB_TOKEN gh auth token)". '
+    'export COPILOT_GITHUB_TOKEN="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token)". '
     "The SDK's isolated runtime does not read the keychain where copilot login "
     "stores credentials."
 )
