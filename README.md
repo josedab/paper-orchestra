@@ -143,7 +143,7 @@ Leave `--image_model_name` on its Gemini default. Copilot models cannot generate
 
 *   **Temperature.** Copilot has no temperature setting. Calls that set one run at the model's default, and the first such call prints a warning.
 *   **PDFs.** A Copilot model gets a PDF as its extracted text plus up to 15 page images rendered at 72 dpi. A model without vision gets the text alone. This applies to the refinement step, which reviews the compiled paper, and to the PDF autoraters.
-*   **Images inside a prompt.** Copilot takes images as attachments, so the prompt text marks where each image was with `[image 1]`, `[image 2]` and so on. Images must be PNG, JPEG, WebP or GIF. Copilot leaves out any other type, so a call that includes one fails before it reaches Copilot.
+*   **Images inside a prompt.** Copilot takes images as attachments, so the prompt text marks where each image was with `[image 1]`, `[image 2]` and so on. Images must be PNG, JPEG, WebP or GIF, because Copilot leaves out any other type. PaperOrchestra checks each image's bytes rather than its file name, and a call that includes another type fails before it reaches Copilot.
 *   **No tools and no memory.** Each call opens a new session with tools turned off and the agent's system prompt in place of Copilot's, and deletes the session when the call ends.
 *   **Grounded search and image generation.** These stay on Gemini. A call that asks a Copilot model for either fails with an error that names the missing capability.
 

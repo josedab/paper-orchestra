@@ -17,6 +17,7 @@ from utils.llm._types import (
     ConfigError,
     Image,
     ModelRef,
+    Part,
     ProviderError,
     TextRequest,
 )
@@ -34,6 +35,15 @@ NEUTRAL_SYSTEM_MESSAGE = "Follow the user's instructions."
 PERMANENT_STATUS_CODES = frozenset({400, 401, 402, 403, 404, 413, 422})
 # The runtime leaves out images of any other type and tells the model it did.
 IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+IMAGE_SIGNATURES = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+    (b"BM", "image/bmp"),
+    (b"II*\x00", "image/tiff"),
+    (b"MM\x00*", "image/tiff"),
+)
 
 SDK_MISSING = (
     "copilot: models need the Copilot SDK. "
@@ -111,19 +121,8 @@ class CopilotProvider:
                 Capability.IMAGE_INPUT,
                 "This Copilot model does not accept images.",
             )
-        image_types = {
-            part.mime_type for part in request.parts if isinstance(part, Image)
-        }
-        if unsupported := sorted(image_types - IMAGE_TYPES):
-            raise CapabilityError(
-                ref,
-                Capability.IMAGE_INPUT,
-                "Copilot takes PNG, JPEG, WebP and GIF images, "
-                f"not {', '.join(unsupported)}.",
-            )
-        prompt, attachments = _to_turn(
-            _pdf.adapt(ref, request.parts, with_pages=vision)
-        )
+        parts = [_as_sent(ref, part) for part in request.parts]
+        prompt, attachments = _to_turn(_pdf.adapt(ref, parts, with_pages=vision))
         with self._slots:
             try:
                 return self._call(
@@ -406,6 +405,30 @@ def _start_failure(error: BaseException) -> BaseException:
 def _enabled(model: Any) -> bool:
     state = getattr(getattr(model, "policy", None), "state", None)
     return getattr(state, "value", state) != "disabled"
+
+
+def _as_sent(ref: ModelRef, part: Part) -> Part:
+    if not isinstance(part, Image):
+        return part
+    # Image.from_path labels any extension it does not know as PNG.
+    kind = _image_type(part.data)
+    if kind not in IMAGE_TYPES:
+        raise CapabilityError(
+            ref,
+            Capability.IMAGE_INPUT,
+            "Copilot takes PNG, JPEG, WebP and GIF images, "
+            f"not {kind or 'images in an unrecognized format'}.",
+        )
+    return Image(part.data, kind)
+
+
+def _image_type(data: bytes) -> str | None:
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return next(
+        (kind for signature, kind in IMAGE_SIGNATURES if data.startswith(signature)),
+        None,
+    )
 
 
 def _to_turn(parts: list[str | Image]) -> tuple[str, list[dict]]:
