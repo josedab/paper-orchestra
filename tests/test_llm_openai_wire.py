@@ -8,6 +8,8 @@ from utils import pdf_utils
 pytestmark = pytest.mark.usefixtures("hermetic")
 
 MODEL = "gpt-4o"
+PRIORITIES = '{"1": "P0", "2": "P1"}'
+VERDICT = '{"comparison_justification": "Paper 1 is clearer.", "winner": "paper_1"}'
 PAPER_TEXT = (
     "Sparse Adapters for Fast Fine-Tuning\n"
     "Abstract. We train a sparse adapter per task and keep the backbone frozen.\n"
@@ -38,6 +40,7 @@ def test_reference_extraction(openai_wire, golden):
 
 
 def test_citation_priorities(openai_wire, golden, tmp_path):
+    openai_wire.reply_text = PRIORITIES
     evaluator = ReferenceF1V1Evaluator(
         api_key=None, log_folder=str(tmp_path), model_name=MODEL
     )
@@ -47,6 +50,7 @@ def test_citation_priorities(openai_wire, golden, tmp_path):
 
 
 def test_sxs_lit_review(openai_wire, golden):
+    openai_wire.reply_text = VERDICT
     sxs_lit_review_quality.rate_sxs_lit_review("text one", "text two", model_name=MODEL)
     assert len(openai_wire.requests) == 1
     golden("openai/sxs_lit_review", openai_wire.requests)

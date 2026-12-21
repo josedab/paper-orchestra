@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from utils import llm
 from autoraters.prompts.sxs_quality_prompts import sxs_paper_quality_system_prompt
+from autoraters.sxs_verdict import parse_verdict
 
 # Global lock for file writing
 FILE_LOCK = threading.Lock()
@@ -51,7 +52,7 @@ def rate_sxs_paper_quality(
                 ],
                 system=sxs_paper_quality_system_prompt,
                 temperature=0.0,
-                parse=llm.parse_json,
+                parse=parse_verdict,
             )
 
             succeed = True

@@ -68,6 +68,16 @@ Example output:
 """
 
 
+def _parse_priorities(text: str, count: int) -> Dict[str, str] | None:
+    reply = llm.parse_json(text)
+    if not isinstance(reply, dict):
+        return None
+    priorities = {str(number): reply.get(str(number)) for number in range(1, count + 1)}
+    if any(priority not in ("P0", "P1") for priority in priorities.values()):
+        return None
+    return priorities
+
+
 class ReferenceF1V1Evaluator:
     def __init__(
         self,
@@ -164,12 +174,12 @@ class ReferenceF1V1Evaluator:
         prompt = PRIORITY_PROMPT.format(
             paper_text=paper_text, references_str=references_str
         )
-        parsed_priorities = llm.generate(
-            self.model_name, [prompt], temperature=0.0, parse=llm.parse_json
+        return llm.generate(
+            self.model_name,
+            [prompt],
+            temperature=0.0,
+            parse=lambda text: _parse_priorities(text, len(cleaned_refs)),
         )
-        if not parsed_priorities:
-            print("Warning: LLM returned empty or invalid priority JSON.")
-        return parsed_priorities
 
     def process_text_to_data(
         self, raw_text: str, tag: str = "na", paper_text: str = None
@@ -186,7 +196,7 @@ class ReferenceF1V1Evaluator:
             ref_titles, filler=filler_val
         )
 
-        priorities = {}
+        priorities = {str(idx + 1): "P1" for idx in range(len(ref_list))}
         if paper_text is not None:
             print("Calling LLM to classify citation priorities...")
             # Map 1-indexed strictly to the extracted ref_list length
@@ -201,9 +211,7 @@ class ReferenceF1V1Evaluator:
         p1_ids = set()
 
         for idx in range(len(ref_list)):
-            priority = (
-                priorities.get(str(idx + 1), "P1") if priorities else "P1"
-            )  # Default to P1 if no priority provided or missing
+            priority = priorities[str(idx + 1)]
 
             pid = ids_list[idx]
             if pid and pid != filler_val:

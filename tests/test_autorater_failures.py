@@ -246,7 +246,6 @@ def test_a_readable_pdf_without_references_gives_an_empty_bibliography(monkeypat
     assert pdf_utils.get_paper_references_from_pdf("paper.pdf") == ""
 
 
-@pytest.mark.xfail(strict=True, reason="an incomplete priority reply defaults to P1")
 @pytest.mark.parametrize(
     "bad_reply",
     ["{}", ERROR_REPLY, '{"1": "P2"}', "[]"],
@@ -262,7 +261,6 @@ def test_an_incomplete_priority_reply_is_resent(
     assert (metrics["p0_recall"], len(model.requests)) == (1.0, 2)
 
 
-@pytest.mark.xfail(strict=True, reason="an incomplete priority reply is cached as P1")
 def test_priorities_that_stay_incomplete_fail_without_a_cache(
     scholar, citation_steps, model, tmp_path
 ):
@@ -275,7 +273,6 @@ def test_priorities_that_stay_incomplete_fail_without_a_cache(
     assert not (tmp_path / "ground_truth.json").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="a lit review reply without scores is a result")
 @pytest.mark.parametrize(
     "bad_reply",
     [
@@ -295,7 +292,6 @@ def test_a_lit_review_reply_without_valid_scores_is_resent(model, pdf, bad_reply
     assert (rating.get("overall_score"), len(model.requests)) == (90, 2)
 
 
-@pytest.mark.xfail(strict=True, reason="an SxS reply without a winner is a result")
 @pytest.mark.parametrize("rater", SXS_RATERS)
 @pytest.mark.parametrize(
     "bad_reply",
@@ -310,7 +306,6 @@ def test_an_sxs_reply_without_a_valid_winner_is_resent(model, pdf, rater, bad_re
     assert (verdict.get("winner"), len(model.requests)) == ("paper_1", 2)
 
 
-@pytest.mark.xfail(strict=True, reason="two SxS error replies are scored as a tie")
 @pytest.mark.parametrize(
     "module", [sxs_paper_quality, sxs_lit_review_quality], ids=["paper", "lit_review"]
 )

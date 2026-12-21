@@ -17,9 +17,9 @@ import os
 import tqdm
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pydantic import BaseModel, Field
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from utils import llm
 from autoraters.prompts.lit_review_quality_prompts import (
@@ -48,10 +48,40 @@ class PaperReview(BaseModel):
     )
 
 
+Score = Annotated[float, Field(ge=0, le=100, strict=True)]
+
+
+class AxisScore(BaseModel):
+    score: Score
+
+
+class AxisScores(BaseModel):
+    coverage_and_completeness: AxisScore
+    relevance_and_focus: AxisScore
+    critical_analysis_and_synthesis: AxisScore
+    positioning_and_novelty: AxisScore
+    organization_and_writing: AxisScore
+    citation_practices_and_rigor: AxisScore
+
+
+class LitReviewScores(BaseModel):
+    axis_scores: AxisScores
+    overall_score: Score
+
+
 # --- END STRUCTURED OUTPUT SCHEMA ---
 
 # Global lock for file writing
 FILE_LOCK = threading.Lock()
+
+
+def _parse_review(text: str) -> dict | None:
+    review = llm.parse_json(text)
+    try:
+        LitReviewScores.model_validate(review)
+    except ValidationError:
+        return None
+    return review
 
 
 def rate_single_paper(
@@ -79,7 +109,7 @@ def rate_single_paper(
                 [llm.Pdf(pdf_bytes), "Rate this paper."],
                 system=sys_instruct,
                 temperature=0.0,
-                parse=llm.parse_json,
+                parse=_parse_review,
             )
             succeed = True
             return review
