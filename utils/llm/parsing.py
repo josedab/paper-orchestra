@@ -49,29 +49,22 @@ def parse_json(response: str):
 
 
 def parse_latex(response: str):
-    match = re.search(r"```latex\s*(.*?)\s*```", response.strip(), re.DOTALL)
-    if match:
-        latex_string = match.group(1)
-    else:
-        latex_string = response
-    return latex_string
+    match = re.search(r"```latex\s*(.*?)\s*```", response, re.DOTALL)
+    return match.group(1) if match and match.group(1) else None
 
 
-def parse_json_and_latex(response_text: str) -> str:
-    result = {"json": None, "latex": None}
+def parse_json_and_latex(response_text: str) -> str | None:
+    latex = parse_latex(response_text)
+    if latex is None:
+        return None
 
+    worklog = None
     json_match = re.search(r"```json\s*(.*?)\s*```", response_text, re.DOTALL)
     if json_match:
         try:
-            result["json"] = json.loads(json_match.group(1))
+            worklog = json.loads(json_match.group(1))
         except json.JSONDecodeError:
             print(" >> Error: Failed to parse JSON worklog from response.")
-            result["json"] = {"error": "Invalid JSON format returned"}
+            worklog = {"error": "Invalid JSON format returned"}
 
-    latex_match = re.search(r"```latex\s*(.*?)\s*```", response_text, re.DOTALL)
-    if latex_match:
-        result["latex"] = latex_match.group(1)
-    else:
-        print(" >> Warning: No ```latex``` block found.")
-
-    return json.dumps(result)
+    return json.dumps({"json": worklog, "latex": latex})

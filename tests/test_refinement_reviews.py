@@ -34,7 +34,6 @@ def run_refinement(
     calls = {
         llm.parse_json_and_latex: "refinement",
         llm.parse_json: "formatting_review",
-        None: "formatting_fix",
         llm.parse_latex: "formatting_fix",
     }
 

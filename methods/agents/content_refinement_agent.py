@@ -663,11 +663,7 @@ block.
 """
 
             try:
-                raw_response = llm.generate(self.model_name, [prompt])
-                if "```latex" in raw_response:
-                    new_tex = raw_response.split("```latex")[1].split("```")[0].strip()
-                else:
-                    new_tex = raw_response.strip()
+                new_tex = llm.generate(self.model_name, [prompt], parse=llm.parse_latex)
 
                 candidate_tex_name = f"formatted_candidate_v{fmt_i+1}"
                 checked = gate_rewrite(
