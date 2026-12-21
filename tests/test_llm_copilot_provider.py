@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import os
 import re
@@ -669,6 +670,47 @@ def test_close_during_a_slow_delete_lets_the_delete_finish(make_provider):
     cleanup = [name for name, _ in fake.calls if name in ("delete_session", "stop")]
     assert cleanup == ["delete_session", "stop"]
     assert eventually(lambda: call), "the call never returned"
+
+
+def test_a_call_submitted_while_close_runs_cannot_start_a_runtime(
+    monkeypatch, make_provider
+):
+    monkeypatch.setattr(_copilot, "STUCK_LOOP_TIMEOUT_S", 5.0)
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    provider = make_provider(fake)
+    assert provider.complete("gpt-5", ask("Warm up.")) == "ok"
+    fake.stop_delay = 0.5
+    submit = asyncio.run_coroutine_threadsafe
+    submitting, release = threading.Event(), threading.Event()
+
+    def submit_late(coroutine, loop):
+        if threading.current_thread().name == "late-caller":
+            submitting.set()
+            release.wait(5)
+        return submit(coroutine, loop)
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", submit_late)
+    late = []
+
+    def call():
+        try:
+            late.append(provider.complete("gpt-5", ask("Late.")))
+        except Exception as error:
+            late.append(error)
+
+    caller = threading.Thread(target=call, name="late-caller", daemon=True)
+    caller.start()
+    assert submitting.wait(5)
+    closer = threading.Thread(target=provider.close, daemon=True)
+    closer.start()
+    eventually(lambda: fake.count("stop") == 1, timeout=0.3)
+    release.set()
+    closer.join(10)
+    caller.join(10)
+
+    assert isinstance(late[0], ProviderError) and late[0].permanent is True
+    assert len(fake.clients) == 1
+    assert not fake.clients[0].connected
 
 
 def test_a_call_bound_to_a_retired_runtime_is_checked_again_before_any_session(
