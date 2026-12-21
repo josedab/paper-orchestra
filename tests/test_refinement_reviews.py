@@ -123,6 +123,59 @@ def test_a_failed_formatting_review_is_not_read_as_no_issues(
     assert agent.outcome.details["reviews_failed"] == 1
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="a malformed formatting review crashes run() or reads as no issues",
+)
+@pytest.mark.parametrize(
+    "formatting_review",
+    [[{"detected_issue": "Figure 1 is too wide."}], {"Overall": 5}],
+    ids=["list", "no_known_keys"],
+)
+def test_a_malformed_formatting_review_is_a_failed_review(
+    tmp_path, monkeypatch, capsys, formatting_review
+):
+    agent = run_refinement(
+        tmp_path,
+        monkeypatch,
+        [GOOD, GOOD],
+        replies={"formatting_review": formatting_review},
+    )
+
+    assert "No critical formatting issues found" not in capsys.readouterr().out
+    assert agent.current_tex == "revised tex"
+    assert agent.outcome.details["reviews_failed"] == 1
+    assert agent.outcome.degraded[0].startswith("formatting review failed")
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a round without LaTeX stops without a degraded reason"
+)
+def test_a_round_without_latex_is_recorded_as_degraded(tmp_path, monkeypatch):
+    agent = run_refinement(
+        tmp_path,
+        monkeypatch,
+        [GOOD],
+        replies={"refinement": json.dumps({"json": {"plan": "revise"}, "latex": None})},
+    )
+
+    assert agent.outcome.degraded == (
+        "refinement round 1 stopped: the reply had no LaTeX",
+    )
+
+
+@pytest.mark.xfail(
+    strict=True, reason="the content worklog is written only when a round adds an entry"
+)
+def test_a_failed_baseline_review_still_writes_an_empty_content_worklog(
+    tmp_path, monkeypatch
+):
+    run_refinement(tmp_path, monkeypatch, [UNAVAILABLE])
+
+    worklog = tmp_path / "work" / "content_refinement_worklog.json"
+    assert json.loads(worklog.read_text()) == {}
+
+
 def test_a_missing_input_file_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(
         content_refinement_agent, "compile_latex", lambda cwd, pdf, name: None
