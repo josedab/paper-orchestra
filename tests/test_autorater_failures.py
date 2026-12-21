@@ -331,3 +331,97 @@ def test_two_error_shaped_sxs_verdicts_are_never_scored_as_a_tie(
 
     assert "category_5pt" not in results.get("pair", {})
     assert len(model.requests) > 2
+
+
+def write_pdfs(root, *paths):
+    for path in paths:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(f"%PDF {path}".encode())
+
+
+@pytest.mark.xfail(
+    strict=True, reason="lit review stats average an unscored entry as 0"
+)
+def test_lit_review_stats_leave_an_unscored_entry_out_of_the_average(tmp_path):
+    ratings = tmp_path / "ratings.json"
+    ratings.write_text(
+        json.dumps(
+            {"good": json.loads(lit_review(overall=90)), "bad": json.loads(ERROR_REPLY)}
+        )
+    )
+
+    lit_review_quality.print_literature_review_stats(str(ratings))
+
+    summary = json.loads(ratings.read_text())["overall_metrics"]
+    assert (summary["overall_score"], summary.get("failed_evaluations")) == (90.0, 1)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a lit review batch drops a failed rating silently"
+)
+def test_a_lit_review_batch_records_a_failed_rating_and_retries_it(model, tmp_path):
+    write_pdfs(tmp_path, "good.pdf", "bad.pdf")
+    papers = {name: str(tmp_path / f"{name}.pdf") for name in ("good", "bad")}
+    ratings = tmp_path / "ratings.json"
+    model.replies = [
+        lambda request: (
+            lit_review(overall=90)
+            if llm.Pdf(b"%PDF good.pdf") in request.parts
+            else ERROR_REPLY
+        )
+    ]
+
+    lit_review_quality.perform_batch_rating(papers, str(ratings), max_workers=1)
+    lit_review_quality.print_literature_review_stats(str(ratings))
+
+    results = json.loads(ratings.read_text())
+    assert "failed" in results.get("bad", {})
+    assert (
+        results["overall_metrics"]["overall_score"],
+        results["overall_metrics"]["failed_evaluations"],
+    ) == (90.0, 1)
+
+    model.replies = [lit_review(overall=60)]
+    lit_review_quality.perform_batch_rating(papers, str(ratings), max_workers=1)
+    lit_review_quality.print_literature_review_stats(str(ratings))
+
+    summary = json.loads(ratings.read_text())["overall_metrics"]
+    assert (summary["overall_score"], summary["failed_evaluations"]) == (75.0, 0)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a citation F1 batch drops a failed evaluation silently"
+)
+def test_a_citation_f1_batch_records_a_failed_evaluation_and_retries_it(
+    scholar, citation_steps, monkeypatch, tmp_path
+):
+    for paper in ("paper1", "paper2"):
+        write_pdfs(
+            tmp_path,
+            f"{paper}/raw_materials/original_paper.pdf",
+            f"{paper}/latex_writeup/final_paper.pdf",
+        )
+    unreadable = {str(tmp_path / "paper2/latex_writeup/final_paper.pdf")}
+
+    def references(pdf, model_name):
+        if pdf in unreadable:
+            raise OSError("cannot read PDF")
+        return f"[1] {REFERENCE}"
+
+    monkeypatch.setattr(citation_f1, "get_paper_references_from_pdf", references)
+    results_path = tmp_path / "citation_f1_results_gemini-3.1-pro-preview.json"
+
+    citation_f1.review_citation_f1_batch(str(tmp_path), max_workers=1)
+
+    results = json.loads(results_path.read_text())
+    assert "cannot read PDF" in results.get("paper2", {}).get("failed", "")
+    assert (
+        results["overall_metrics"]["overall_f1"],
+        results["overall_metrics"]["failed_evaluations"],
+    ) == (1.0, 1)
+
+    unreadable.clear()
+    citation_f1.review_citation_f1_batch(str(tmp_path), max_workers=1)
+
+    summary = json.loads(results_path.read_text())["overall_metrics"]
+    assert (summary["scored_papers"], summary["failed_evaluations"]) == (2, 0)
