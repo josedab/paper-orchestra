@@ -269,6 +269,7 @@ class PlottingAgent:
                         and e.capability is llm.Capability.IMAGE_OUTPUT
                     )
                     if isinstance(e, llm.ConfigError) and not cannot_draw:
+                        executor.shutdown(wait=False, cancel_futures=True)
                         raise
                     plan = futures[future]
                     import traceback

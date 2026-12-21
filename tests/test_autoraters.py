@@ -296,21 +296,7 @@ QUEUED_BATCHES = {
 }
 
 
-RUNS_THE_QUEUE = pytest.mark.xfail(
-    strict=True, reason="a ConfigError leaves the queued papers running"
-)
-
-
-@pytest.mark.parametrize(
-    "batch",
-    [
-        pytest.param("lit_review", marks=RUNS_THE_QUEUE),
-        "gt_citations",
-        "citation_f1",
-        pytest.param("sxs_paper", marks=RUNS_THE_QUEUE),
-        pytest.param("sxs_lit_review", marks=RUNS_THE_QUEUE),
-    ],
-)
+@pytest.mark.parametrize("batch", QUEUED_BATCHES)
 def test_a_config_error_cancels_the_queued_papers(
     monkeypatch, tmp_path, misconfigured_calls, batch
 ):

@@ -244,7 +244,11 @@ def perform_sxs_paper_quality_batch(
             futures.append(f)
 
         for future in as_completed(futures):
-            future.result()
+            try:
+                future.result()
+            except llm.ConfigError:
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
 
     wins_5pt = 0
     leaning_wins_5pt = 0

@@ -161,9 +161,6 @@ def test_a_discovery_reply_without_a_candidates_list_is_a_failed_search_task(
     assert agent.outcome.degraded == ("failed search tasks: 1 of 3",)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a ConfigError leaves the queued searches running"
-)
 def test_a_config_error_in_discovery_cancels_the_queued_searches(
     paper, tmp_path, monkeypatch, misconfigured_calls
 ):

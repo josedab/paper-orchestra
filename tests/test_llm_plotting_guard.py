@@ -214,9 +214,6 @@ def test_a_caption_failure_keeps_the_figure_record_and_its_critic_rounds(
     assert "image_path" not in record
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a ConfigError leaves the queued figures running"
-)
 def test_a_config_error_cancels_the_queued_figures(
     tmp_path, model_steps, monkeypatch, misconfigured_calls
 ):

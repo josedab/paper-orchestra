@@ -248,6 +248,7 @@ class HybridLiteratureAgent:
                                 {"cand": cand_item, "task": task}
                             )
                 except llm.ConfigError:
+                    executor.shutdown(wait=False, cancel_futures=True)
                     raise
                 except Exception as exc:
                     tally.search_tasks_failed += 1
