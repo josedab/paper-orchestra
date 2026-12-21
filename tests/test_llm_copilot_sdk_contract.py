@@ -125,7 +125,7 @@ def catalog_model(model_id, capabilities, policy=None):
 
 
 def ask_with_images(model_id, models, images):
-    fake = llm_fakes.FakeCopilotClient(models)
+    fake = llm_fakes.FakeCopilot(models)
     provider = _copilot.CopilotProvider(client_factory=fake.factory)
     try:
         return provider.complete(model_id, TextRequest(("Look.", *images)))

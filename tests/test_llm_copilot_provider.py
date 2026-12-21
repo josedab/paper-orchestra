@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from llm_fakes import FakeCopilotClient, JsonRpcError, RuntimeCrash, copilot_model
+from llm_fakes import FakeCopilot, JsonRpcError, RuntimeCrash, copilot_model
 from utils import llm
 from utils.llm import _copilot, _core
 from utils.llm._copilot import (
@@ -88,7 +88,7 @@ def in_background(call, *args):
 def test_each_turn_gets_a_fresh_session_with_only_the_callers_instructions(
     make_provider,
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
     terse = ask("Hi.", system="Be terse.", temperature=0.3)
 
@@ -117,7 +117,7 @@ def test_each_turn_gets_a_fresh_session_with_only_the_callers_instructions(
 
 
 def test_images_become_ordered_markers_with_blob_attachments(make_provider):
-    fake = FakeCopilotClient([copilot_model("gpt-5", vision=True)])
+    fake = FakeCopilot([copilot_model("gpt-5", vision=True)])
     provider = make_provider(fake)
 
     provider.complete("gpt-5", ask("Compare", PNG, "with", JPEG))
@@ -145,7 +145,7 @@ def test_pdfs_come_with_page_images_only_for_vision_models(monkeypatch, make_pro
         ]
 
     monkeypatch.setattr(_copilot._pdf, "adapt", adapt)
-    fake = FakeCopilotClient(
+    fake = FakeCopilot(
         [copilot_model("vision", vision=True), copilot_model("text-only")]
     )
     provider = make_provider(fake)
@@ -174,7 +174,7 @@ def test_a_pdf_the_model_cannot_take_fails_before_any_session(
         raise error
 
     monkeypatch.setattr(_copilot._pdf, "adapt", adapt)
-    fake = FakeCopilotClient([copilot_model("text-only")])
+    fake = FakeCopilot([copilot_model("text-only")])
     provider = make_provider(fake)
 
     with pytest.raises(CapabilityError) as caught:
@@ -188,7 +188,7 @@ def test_a_pdf_the_model_cannot_take_fails_before_any_session(
 def test_a_model_without_vision_rejects_images_before_any_session(
     make_provider, vision
 ):
-    fake = FakeCopilotClient([copilot_model("text-only", vision=vision)])
+    fake = FakeCopilot([copilot_model("text-only", vision=vision)])
     provider = make_provider(fake)
 
     with pytest.raises(CapabilityError, match="does not accept images") as caught:
@@ -202,7 +202,7 @@ def test_a_model_without_vision_rejects_images_before_any_session(
 def test_image_types_the_runtime_would_drop_fail_before_any_session(
     make_provider, mime_type
 ):
-    fake = FakeCopilotClient([copilot_model("vision", vision=True)])
+    fake = FakeCopilot([copilot_model("vision", vision=True)])
     provider = make_provider(fake)
 
     expected = f"Copilot takes PNG, JPEG, WebP and GIF images, not {mime_type}."
@@ -214,7 +214,7 @@ def test_image_types_the_runtime_would_drop_fail_before_any_session(
 
 
 def test_png_jpeg_webp_and_gif_images_reach_the_session(make_provider):
-    fake = FakeCopilotClient([copilot_model("vision", vision=True)])
+    fake = FakeCopilot([copilot_model("vision", vision=True)])
     provider = make_provider(fake)
     types = ["image/png", "image/jpeg", "image/webp", "image/gif"]
 
@@ -224,7 +224,7 @@ def test_png_jpeg_webp_and_gif_images_reach_the_session(make_provider):
 
 
 def test_an_unknown_model_lists_the_models_the_account_can_use(make_provider):
-    fake = FakeCopilotClient(
+    fake = FakeCopilot(
         [copilot_model("gpt-5"), copilot_model("claude-sonnet-4.5")]
     )
     provider = make_provider(fake)
@@ -240,7 +240,7 @@ def test_an_unknown_model_lists_the_models_the_account_can_use(make_provider):
 
 
 def test_models_disabled_by_policy_are_not_available(make_provider):
-    fake = FakeCopilotClient(
+    fake = FakeCopilot(
         [
             copilot_model("gpt-5", policy="enabled"),
             copilot_model("claude-opus-5.5", policy="disabled"),
@@ -262,7 +262,7 @@ def test_models_disabled_by_policy_are_not_available(make_provider):
 def test_an_unauthenticated_runtime_is_stopped_and_the_error_names_the_token(
     make_provider, capsys
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")], authenticated=False)
+    fake = FakeCopilot([copilot_model("gpt-5")], authenticated=False)
     provider = make_provider(fake)
 
     with pytest.raises(ConfigError) as caught:
@@ -284,7 +284,7 @@ def test_documented_gh_auth_token_commands_ignore_both_token_variables():
 
 
 def test_the_login_line_prints_once(make_provider, capsys):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
 
     provider.complete("gpt-5", ask("One."))
@@ -296,7 +296,7 @@ def test_the_login_line_prints_once(make_provider, capsys):
 def test_a_failed_start_leaves_no_client_and_the_next_call_starts_again(
     make_provider,
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     fake.start_errors = [RuntimeError("runtime failed to spawn")]
     provider = make_provider(fake)
 
@@ -312,7 +312,7 @@ def test_a_failed_start_leaves_no_client_and_the_next_call_starts_again(
 def test_a_status_code_from_the_start_decides_whether_a_retry_can_help(
     make_provider,
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     fake.start_errors = [JsonRpcError(-32603, "Unauthorized", {"statusCode": 401})]
     provider = make_provider(fake)
 
@@ -342,7 +342,7 @@ def test_a_hung_turn_is_aborted_and_deleted_and_frees_its_slot(
 ):
     monkeypatch.setattr(_copilot, "TURN_TIMEOUT_S", 0.05)
     monkeypatch.setattr(_copilot, "MAX_CONCURRENT_TURNS", 1)
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
     fake.gate.clear()
 
@@ -365,7 +365,7 @@ def test_a_hung_turn_that_cannot_be_aborted_restarts_the_runtime(
     monkeypatch, make_provider
 ):
     monkeypatch.setattr(_copilot, "TURN_TIMEOUT_S", 0.05)
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     fake.abort_error = RuntimeError("the runtime is not answering")
     provider = make_provider(fake)
     fake.gate.clear()
@@ -383,7 +383,7 @@ def test_a_hung_turn_that_cannot_be_aborted_restarts_the_runtime(
 def test_a_runtime_that_cannot_open_a_session_is_restarted(
     monkeypatch, make_provider
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
     assert provider.complete("gpt-5", ask("Warm up.")) == "ok"
 
@@ -401,7 +401,7 @@ def test_a_runtime_that_cannot_open_a_session_is_restarted(
 
 
 def test_concurrent_callers_share_one_start_and_cap_turns_in_flight(make_provider):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
     fake.gate.clear()
 
@@ -435,7 +435,7 @@ def test_concurrent_callers_share_one_start_and_cap_turns_in_flight(make_provide
 def test_sdk_status_codes_decide_whether_a_retry_can_help(
     make_provider, data, permanent, retry_after
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     error = JsonRpcError(-32603, "Request failed", data)
     fake.replies = [error]
     provider = make_provider(fake)
@@ -449,7 +449,7 @@ def test_sdk_status_codes_decide_whether_a_retry_can_help(
 
 
 def test_unrecognized_errors_reach_the_retry_loop_unchanged(make_provider):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     error = ValueError("400 Bad Request: prompt is too long")
     fake.replies = [error]
     provider = make_provider(fake)
@@ -462,7 +462,7 @@ def test_unrecognized_errors_reach_the_retry_loop_unchanged(make_provider):
 
 @pytest.mark.parametrize("reply", [None, ""], ids=["no-event", "empty-content"])
 def test_a_turn_without_an_assistant_message_is_retryable(make_provider, reply):
-    fake = FakeCopilotClient([copilot_model("gpt-5")], reply=reply)
+    fake = FakeCopilot([copilot_model("gpt-5")], reply=reply)
     provider = make_provider(fake)
 
     with pytest.raises(ProviderError, match="no assistant message") as caught:
@@ -475,7 +475,7 @@ def test_a_turn_without_an_assistant_message_is_retryable(make_provider, reply):
 def test_a_runtime_that_crashed_mid_turn_is_restarted_by_the_next_turn(
     make_provider,
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     crash = RuntimeCrash()
     fake.replies = [crash]
     provider = make_provider(fake)
@@ -492,11 +492,11 @@ def test_a_runtime_that_crashed_mid_turn_is_restarted_by_the_next_turn(
 def test_a_runtime_that_exited_while_idle_is_restarted_by_the_next_turn(
     make_provider,
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
     assert provider.complete("gpt-5", ask("Hi.")) == "ok"
 
-    fake.connected = False
+    fake.crash()
 
     assert provider.complete("gpt-5", ask("Again.")) == "ok"
     assert fake.spawns == 2
@@ -505,13 +505,13 @@ def test_a_runtime_that_exited_while_idle_is_restarted_by_the_next_turn(
 def test_a_replacement_runtime_refreshes_the_login_check_and_the_model_list(
     make_provider,
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
     assert provider.complete("gpt-5", ask("Hi.")) == "ok"
     assert provider.complete("gpt-5", ask("Again.")) == "ok"
 
     fake.models = [copilot_model("claude-sonnet-5.5")]
-    fake.connected = False
+    fake.crash()
 
     assert provider.complete("claude-sonnet-5.5", ask("New model.")) == "ok"
     with pytest.raises(ConfigError, match="copilot:gpt-5 is not available"):
@@ -525,7 +525,7 @@ def test_a_start_that_times_out_finishes_its_cleanup_before_the_error_returns(
     monkeypatch, make_provider
 ):
     monkeypatch.setattr(_copilot, "START_TIMEOUT_S", 0.05)
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     fake.hanging.add("start")
     fake.stop_delay = 0.2
     provider = make_provider(fake)
@@ -539,7 +539,7 @@ def test_a_start_that_times_out_finishes_its_cleanup_before_the_error_returns(
 
 
 def test_a_session_that_cannot_be_deleted_retires_the_runtime(make_provider):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     fake.delete_error = RuntimeError("the runtime did not delete the session")
     provider = make_provider(fake)
 
@@ -553,7 +553,7 @@ def test_a_session_that_cannot_be_deleted_retires_the_runtime(make_provider):
 def test_close_lets_a_turn_in_flight_delete_its_session_before_stopping(
     make_provider,
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
     fake.gate.clear()
     call = in_background(provider.complete, "gpt-5", ask("Hi."))
@@ -575,7 +575,7 @@ def test_close_gives_stop_and_force_stop_their_own_deadlines(
 ):
     monkeypatch.setattr(_copilot, "STOP_TIMEOUT_S", 0.05)
     monkeypatch.setattr(_copilot, "FORCE_STOP_TIMEOUT_S", 0.05, raising=False)
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
     provider.complete("gpt-5", ask("Hi."))
     loop_thread = fake.calls[0][1]
@@ -588,10 +588,96 @@ def test_close_gives_stop_and_force_stop_their_own_deadlines(
     assert not loop_thread.is_alive()
 
 
+def test_close_during_a_failed_start_still_stops_that_runtime(make_provider):
+    fake = FakeCopilot([copilot_model("gpt-5")], authenticated=False)
+    fake.stop_delay = 0.2
+    provider = make_provider(fake)
+    call = in_background(provider.complete, "gpt-5", ask("Hi."))
+    assert eventually(lambda: fake.count("stop") == 1)
+
+    provider.close()
+
+    assert fake.finished == ["stop"]
+    assert not fake.clients[0].connected
+    assert eventually(lambda: call), "the call never returned"
+
+
+def test_close_during_a_slow_delete_lets_the_delete_finish(make_provider):
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    fake.delete_delay = 0.2
+    provider = make_provider(fake)
+    call = in_background(provider.complete, "gpt-5", ask("Hi."))
+    assert eventually(lambda: fake.count("delete_session") == 1)
+
+    provider.close()
+
+    assert fake.deleted == ["session-1"]
+    cleanup = [name for name, _ in fake.calls if name in ("delete_session", "stop")]
+    assert cleanup == ["delete_session", "stop"]
+    assert eventually(lambda: call), "the call never returned"
+
+
+def test_a_call_bound_to_a_retired_runtime_is_checked_again_before_any_session(
+    monkeypatch, make_provider
+):
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    provider = make_provider(fake)
+    monkeypatch.setitem(_core._instances, "copilot", provider)
+    monkeypatch.setattr(_core, "_sleep", lambda delay: None)
+    adapt = _copilot._pdf.adapt
+
+    def retire_the_runtime_and_drop_the_model(ref, parts, *, with_pages):
+        monkeypatch.setattr(_copilot._pdf, "adapt", adapt)
+        fake.delete_error = RuntimeError("the runtime did not delete the session")
+        assert provider.complete("gpt-5", ask("Meanwhile.")) == "ok"
+        fake.delete_error = None
+        fake.models = [copilot_model("claude-sonnet-5.5")]
+        return adapt(ref, parts, with_pages=with_pages)
+
+    monkeypatch.setattr(_copilot._pdf, "adapt", retire_the_runtime_and_drop_the_model)
+
+    with pytest.raises(ConfigError, match="copilot:gpt-5 is not available"):
+        llm.generate("copilot:gpt-5", "Validated before the runtime was retired.")
+
+    assert [created["model"] for created in fake.created] == ["gpt-5"]
+    assert fake.spawns == fake.count("get_auth_status") == 2
+
+
+def test_building_the_client_counts_against_the_start_deadline_and_runs_off_the_loop(
+    monkeypatch, make_provider
+):
+    monkeypatch.setattr(_copilot, "START_TIMEOUT_S", 0.03)
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    fake.factory_delay = 0.15
+    provider = make_provider(fake)
+
+    with pytest.raises(ProviderError, match="did not start in time"):
+        provider.complete("gpt-5", ask("Hi."))
+
+    assert fake.factory_threads
+    assert "copilot-loop" not in fake.factory_threads
+
+
+def test_waiting_callers_share_one_start_and_its_failure(monkeypatch, make_provider):
+    monkeypatch.setattr(_copilot, "START_TIMEOUT_S", 0.05)
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    fake.hanging.add("start")
+    provider = make_provider(fake)
+
+    calls = [
+        in_background(provider.complete, "gpt-5", ask(f"Call {n}.")) for n in range(6)
+    ]
+
+    assert eventually(lambda: all(calls))
+    assert all(isinstance(call[0], ProviderError) for call in calls)
+    assert fake.count("start") == 1
+    assert len(fake.base_directories) == 1
+
+
 def test_close_is_idempotent_and_only_the_creating_process_may_close(
     monkeypatch, make_provider
 ):
-    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
     provider.complete("gpt-5", ask("Hi."))
     loop_thread = fake.calls[0][1]
@@ -614,13 +700,13 @@ def test_close_is_idempotent_and_only_the_creating_process_may_close(
 def test_exit_stops_the_runtime_while_the_default_executor_still_runs(tmp_path):
     script = (
         "import asyncio\n"
-        "from llm_fakes import FakeCopilotClient, copilot_model\n"
+        "from llm_fakes import FakeCopilot, FakeCopilotClient, copilot_model\n"
         "from utils.llm._copilot import CopilotProvider\n"
         "from utils.llm._types import TextRequest\n"
         "class Client(FakeCopilotClient):\n"
         "    async def stop(self):\n"
         "        await asyncio.to_thread(print, 'runtime stopped')\n"
-        "fake = Client([copilot_model('gpt-5')])\n"
+        "fake = FakeCopilot([copilot_model('gpt-5')], client_class=Client)\n"
         "provider = CopilotProvider(client_factory=fake.factory)\n"
         "provider.complete('gpt-5', TextRequest(('Hi.',)))\n"
         "print(fake.base_directories[0])\n"
@@ -676,7 +762,7 @@ def test_a_missing_sdk_raises_the_install_hint(monkeypatch, tmp_path):
 def test_generate_reaches_copilot_through_the_shared_retry_loop(
     monkeypatch, make_provider
 ):
-    fake = FakeCopilotClient([copilot_model("fake-model")], reply="routed")
+    fake = FakeCopilot([copilot_model("fake-model")], reply="routed")
     fake.replies = [
         JsonRpcError(
             -32603, "Too many requests", {"statusCode": 429, "retryAfterSeconds": 7}
@@ -703,7 +789,7 @@ def test_generate_reaches_copilot_through_the_shared_retry_loop(
 def test_a_long_retry_after_without_a_status_code_stops_the_call(
     monkeypatch, make_provider
 ):
-    fake = FakeCopilotClient([copilot_model("fake-model")])
+    fake = FakeCopilot([copilot_model("fake-model")])
     fake.replies = [
         JsonRpcError(-32603, "Too many requests", {"retryAfterSeconds": 301})
     ]
