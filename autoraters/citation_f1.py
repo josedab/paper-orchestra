@@ -68,12 +68,12 @@ Example output:
 """
 
 
-def _parse_priorities(text: str, count: int) -> Dict[str, str] | None:
+def _parse_priorities(text: str, count: int) -> List[str] | None:
     reply = llm.parse_json(text)
     if not isinstance(reply, dict):
         return None
-    priorities = {str(number): reply.get(str(number)) for number in range(1, count + 1)}
-    if any(priority not in ("P0", "P1") for priority in priorities.values()):
+    priorities = [reply.get(str(number)) for number in range(1, count + 1)]
+    if any(priority not in ("P0", "P1") for priority in priorities):
         return None
     return priorities
 
@@ -162,7 +162,7 @@ class ReferenceF1V1Evaluator:
 
     def _get_citation_priorities(
         self, paper_text: str, cleaned_refs: List[str]
-    ) -> Dict[str, str]:
+    ) -> List[str]:
         """
         Uses LLM to classify references into P0 or P1.
         """
@@ -196,10 +196,9 @@ class ReferenceF1V1Evaluator:
             ref_titles, filler=filler_val
         )
 
-        priorities = {str(idx + 1): "P1" for idx in range(len(ref_list))}
+        priorities = ["P1"] * len(ref_list)
         if paper_text is not None:
             print("Calling LLM to classify citation priorities...")
-            # Map 1-indexed strictly to the extracted ref_list length
             start_llm = time.time()
             priorities = self._get_citation_priorities(paper_text, ref_list)
             end_llm = time.time()
@@ -211,7 +210,7 @@ class ReferenceF1V1Evaluator:
         p1_ids = set()
 
         for idx in range(len(ref_list)):
-            priority = priorities[str(idx + 1)]
+            priority = priorities[idx]
 
             pid = ids_list[idx]
             if pid and pid != filler_val:
