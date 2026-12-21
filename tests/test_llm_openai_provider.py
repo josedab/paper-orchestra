@@ -24,7 +24,8 @@ class FakeOpenAI:
     def create(self, **kwargs):
         self.calls.append(kwargs)
         message = SimpleNamespace(content=self.content)
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        choice = SimpleNamespace(message=message, finish_reason="stop")
+        return SimpleNamespace(choices=[choice])
 
 
 class UnexpectedClient:

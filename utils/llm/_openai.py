@@ -28,7 +28,14 @@ class OpenAIProvider:
             messages.append({"role": role, "content": request.system})
         messages.append({"role": "user", "content": [_content(part) for part in parts]})
         response = self._client.chat.completions.create(model=model, messages=messages)
-        text = response.choices[0].message.content
+        choice = response.choices[0]
+        if choice.finish_reason not in (None, "stop"):
+            raise ProviderError(
+                "OpenAI stopped before the reply was complete "
+                f"(finish reason {choice.finish_reason}).",
+                permanent=False,
+            )
+        text = choice.message.content
         if text is None:
             raise ProviderError("Empty response from OpenAI.", permanent=False)
         return text
