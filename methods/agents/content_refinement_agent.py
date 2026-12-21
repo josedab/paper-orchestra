@@ -16,14 +16,9 @@ import os
 import traceback
 import json
 import shutil
-from google.genai import types  # type: ignore
 
 from utils.pdf_utils import compile_latex, load_paper, pdf_to_grid_images
-from utils.gemini_utils import (
-    call_gemini_with_contents,
-    parse_gemini_json_latex_response,
-    call_gemini_with_images,
-)
+from utils import llm
 
 from autoraters.agent_review import perform_review_agentreview
 
@@ -162,13 +157,11 @@ Respond in JSON format with the following structure:
 ```
 """
             )
-            response_dict = call_gemini_with_images(
-                prompt=prompt,
-                images=image_paths,
-                model_name=self.model_name,
+            formatting_review = llm.generate(
+                self.model_name,
+                [prompt, *map(llm.Image.from_path, image_paths)],
+                parse=llm.parse_json,
             )
-
-            formatting_review = response_dict["parsed_response"]
 
             return formatting_review
         except Exception as e:
@@ -290,19 +283,14 @@ INSTRUCTION:
 
             print(" >> calling Refinement Agent...")
             try:
-                response_dict = call_gemini_with_contents(
-                    contents=[
-                        types.Part.from_bytes(
-                            data=pdf_bytes, mime_type="application/pdf"
-                        ),
-                        types.Part.from_text(text=user_prompt_text),
-                    ],
-                    generation_configs={"system_instruction": self.system_prompt},
-                    model_name=self.model_name,
-                    result_parsing_func=parse_gemini_json_latex_response,
+                parsed = json.loads(
+                    llm.generate(
+                        self.model_name,
+                        [llm.Pdf(pdf_bytes), user_prompt_text],
+                        system=self.system_prompt,
+                        parse=llm.parse_json_and_latex,
+                    )
                 )
-
-                parsed = json.loads(response_dict["parsed_response"])
 
                 new_tex = parsed["latex"]
                 if not new_tex:
@@ -517,16 +505,7 @@ block.
 """
 
             try:
-                response_dict = call_gemini_with_contents(
-                    contents=[
-                        types.Part.from_text(text=prompt),
-                    ],
-                    model_name=self.model_name,
-                    result_parsing_func=lambda x: {"raw_response": x},
-                    check_parsed_response_not_none=False,
-                )
-
-                raw_response = response_dict["raw_response"]
+                raw_response = llm.generate(self.model_name, [prompt])
                 if "```latex" in raw_response:
                     new_tex = raw_response.split("```latex")[1].split("```")[0].strip()
                 else:
