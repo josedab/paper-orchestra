@@ -178,4 +178,4 @@ def test_a_config_error_in_discovery_cancels_the_queued_searches(
     with pytest.raises(llm.ConfigError):
         literature_agent(paper, tmp_path).run(paper.outline, "2024-11")
 
-    assert misconfigured_calls.count <= 10 + 1
+    assert misconfigured_calls.count <= misconfigured_calls.most_after_cancel(10)

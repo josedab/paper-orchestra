@@ -327,4 +327,4 @@ def test_a_config_error_cancels_the_queued_papers(
     with pytest.raises(llm.ConfigError):
         run_batch(papers)
 
-    assert misconfigured_calls.count <= workers + 1
+    assert misconfigured_calls.count <= misconfigured_calls.most_after_cancel(workers)

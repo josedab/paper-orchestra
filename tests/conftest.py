@@ -502,16 +502,18 @@ def misconfigured_calls():
         with lock:
             calls.count += 1
             first = calls.count == 1
-        # Later calls hold their worker until the timer fires, so a pool that
-        # cancels its queue on the first error runs at most one call per worker
-        # plus the one a worker picks up before the cancel.
         if first:
             timer.start()
         else:
             release.wait(timeout=10)
         raise llm.ConfigError("Missing GEMINI_API_KEY.")
 
+    def most_after_cancel(workers):
+        # A worker can take one more queued task before the cancel reaches it.
+        return workers + 1
+
     calls.call = call
+    calls.most_after_cancel = most_after_cancel
     yield calls
     release.set()
     timer.cancel()

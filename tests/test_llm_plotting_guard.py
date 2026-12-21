@@ -230,4 +230,4 @@ def test_a_config_error_cancels_the_queued_figures(
             ],
         )
 
-    assert misconfigured_calls.count <= 5 + 1
+    assert misconfigured_calls.count <= misconfigured_calls.most_after_cancel(5)
