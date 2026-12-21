@@ -188,6 +188,8 @@ class ReferenceF1V1Evaluator:
             if not parsed_priorities:
                 print("Warning: LLM returned empty or invalid priority JSON.")
             return parsed_priorities
+        except llm.ConfigError:
+            raise
         except Exception as e:
             print(f"Error calling LLM for priorities: {e}")
             return {}

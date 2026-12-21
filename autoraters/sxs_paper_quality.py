@@ -58,6 +58,10 @@ def rate_sxs_paper_quality(
             return response
 
         except Exception as e:
+            if isinstance(e, llm.ConfigError) or (
+                isinstance(e, llm.CallFailed) and e.permanent
+            ):
+                raise
             print(
                 f"Error processing SxS (model={model_name}): {e}. Retrying [{cur_try + 1}/{max_retries}]...",
                 flush=True,

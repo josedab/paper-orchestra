@@ -85,6 +85,10 @@ def rate_single_paper(
             return review
 
         except Exception as e:
+            if isinstance(e, llm.ConfigError) or (
+                isinstance(e, llm.CallFailed) and e.permanent
+            ):
+                raise
             print(
                 f"Error processing {paper_pdf_path}: {e}. Retrying [{cur_try + 1}/{max_retries}]..."
             )

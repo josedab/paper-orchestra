@@ -47,6 +47,10 @@ def rate_sxs_lit_review(
             return response
 
         except Exception as e:
+            if isinstance(e, llm.ConfigError) or (
+                isinstance(e, llm.CallFailed) and e.permanent
+            ):
+                raise
             print(
                 f"Error processing SxS: {e}. Retrying [{cur_try + 1}/{max_retries}]...",
                 flush=True,

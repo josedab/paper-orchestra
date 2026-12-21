@@ -40,7 +40,6 @@ def pdf(tmp_path):
     return str(path)
 
 
-@pytest.mark.xfail(strict=True, reason="rating loops retry errors no retry can fix")
 @pytest.mark.parametrize("rater", RATERS)
 @pytest.mark.parametrize(
     "error",
@@ -67,7 +66,6 @@ def test_a_rating_loop_still_retries_a_transient_failure(failing_model, pdf, rat
     assert failing_model.calls == 5
 
 
-@pytest.mark.xfail(strict=True, reason="reference extraction swallows a ConfigError")
 def test_reference_extraction_raises_a_config_error(failing_model, monkeypatch):
     failing_model.error = llm.ConfigError("Unknown provider 'bogus' in 'bogus:model'.")
     monkeypatch.setattr(pdf_utils, "load_paper", lambda pdf_path: "paper text")
@@ -76,7 +74,6 @@ def test_reference_extraction_raises_a_config_error(failing_model, monkeypatch):
         pdf_utils.get_paper_references_from_pdf("paper.pdf", "bogus:model")
 
 
-@pytest.mark.xfail(strict=True, reason="citation priorities swallow a ConfigError")
 def test_citation_f1_writes_no_ground_truth_cache_after_a_config_error(
     failing_model, monkeypatch, tmp_path
 ):
