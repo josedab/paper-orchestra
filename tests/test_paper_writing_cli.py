@@ -1,11 +1,13 @@
 import json
 import sys
+import time
 from collections import Counter
 
 import pytest
 
 import paper_writing_cli
 from methods import paper_writer
+from methods.agents import literature_review_agent
 from utils import llm
 
 
@@ -123,3 +125,104 @@ def test_a_degraded_run_exits_zero_and_names_the_report(
     assert str(output_dir / "run_report.json") in printed
     report = json.loads((output_dir / "run_report.json").read_text())
     assert report["status"] == "degraded"
+
+
+def run_real_literature_agent(monkeypatch, titles):
+    agent = literature_review_agent.HybridLiteratureAgent
+    task = {"section": "Introduction", "focus": "adapters", "context": ""}
+    synthesized = []
+
+    def synthesize(self, outline, papers, cutoff_date):
+        synthesized.append([paper.title for paper in papers])
+        return "\\section{Introduction}\n"
+
+    monkeypatch.setattr(paper_writer, "HybridLiteratureAgent", agent)
+    monkeypatch.setattr(agent, "_collect_search_tasks", lambda self, outline: [task])
+    monkeypatch.setattr(
+        agent,
+        "_discover_candidates",
+        lambda self, task, outline, cutoff_date: [
+            {"title": title, "year": 2021, "reason": "Related."} for title in titles
+        ],
+    )
+    monkeypatch.setattr(agent, "_synthesize_content", synthesize)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    return synthesized
+
+
+@pytest.mark.xfail(strict=True, reason="dropped candidates are not counted")
+def test_semantic_scholar_drops_are_counted_in_the_run_report(
+    fake_agents, fake_s2, paper_dirs, tmp_path, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    output_dir = tmp_path / "out"
+    answer, record = fake_s2.answer, fake_s2.record
+    fake_s2.replies = {
+        "Verified Paper": [answer(data=[record("Verified Paper")])],
+        "Recovered Paper": [answer(429, "2"), answer(data=[record("Recovered Paper")])],
+        "Unknown Paper": [answer(data=[record("Quantum Error Correction Codes")])],
+        "Late Paper": [answer(data=[record("Late Paper", date="2025-03-01")])],
+        "Abstractless Paper": [
+            answer(data=[record("Abstractless Paper", abstract=None)])
+        ],
+        "Throttled Paper": [answer(429)] * 4,
+        "Forbidden Paper": [answer(403)],
+        "Malformed Paper": [
+            answer(data=[{**record("Malformed Paper"), "authors": None}])
+        ],
+    }
+    run_real_literature_agent(monkeypatch, [*fake_s2.replies, "Verified Paper"])
+    monkeypatch.setattr(sys, "argv", cli_argv(run_dir, template_dir, output_dir))
+
+    paper_writing_cli.main()
+
+    report = json.loads((output_dir / "run_report.json").read_text())
+    assert report["status"] == "degraded"
+    details = report["stages"]["literature"]["details"]
+    samples = details.pop("error_samples")
+    assert details == {
+        "search_tasks": 1,
+        "search_tasks_failed": 0,
+        "candidates": 9,
+        "verified": 2,
+        "duplicates": 1,
+        "dropped": {
+            "no_match": 1,
+            "rate_limited": 1,
+            "missing_abstract": 1,
+            "after_cutoff": 1,
+            "error": 2,
+        },
+        "s2_retries": 4,
+    }
+    assert [sample.split(":")[0] for sample in samples] == [
+        "SemanticScholarError",
+        "SemanticScholarError",
+        "TypeError",
+    ]
+
+
+@pytest.mark.xfail(strict=True, reason="zero verified papers still complete the stage")
+def test_persistent_429s_fail_the_run_and_the_report_counts_them(
+    fake_agents, fake_s2, paper_dirs, tmp_path, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    output_dir = tmp_path / "out"
+    titles = ["Throttled Paper", "Another Throttled Paper"]
+    fake_s2.replies = {title: [fake_s2.answer(429)] * 4 for title in titles}
+    synthesized = run_real_literature_agent(monkeypatch, titles)
+    monkeypatch.setattr(sys, "argv", cli_argv(run_dir, template_dir, output_dir))
+
+    with pytest.raises(SystemExit) as exited:
+        paper_writing_cli.main()
+
+    assert exited.value.code == 1
+    assert synthesized == []
+    assert not (output_dir / "literature_agent_output" / "references.bib").exists()
+    literature = json.loads((output_dir / "run_report.json").read_text())["stages"][
+        "literature"
+    ]
+    assert literature["state"] == "failed"
+    assert literature["details"]["dropped"]["rate_limited"] == 2
+    assert literature["details"]["s2_retries"] == 6
+    assert fake_s2.sleeps == [1, 2, 4] * 2

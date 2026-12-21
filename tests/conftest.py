@@ -440,3 +440,41 @@ def paper_dirs(tmp_path):
         json.dumps([{"name": "user_plot.png", "caption": "A user plot"}])
     )
     return run_dir, template_dir
+
+
+@pytest.fixture
+def fake_s2(hermetic, monkeypatch):
+    from utils import scholar_utils
+
+    s2 = SimpleNamespace(replies={}, requests=[], sleeps=[])
+
+    def get(url, headers=None, params=None, timeout=None):
+        s2.requests.append(params["query"])
+        reply = s2.replies[params["query"]].pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def answer(status=200, retry_after=None, data=()):
+        return SimpleNamespace(
+            status_code=status,
+            headers={} if retry_after is None else {"Retry-After": retry_after},
+            json=lambda: {"data": list(data)},
+        )
+
+    def record(title, date="2021-06-17", abstract="We train low-rank updates."):
+        return {
+            "title": title,
+            "year": int(date[:4]),
+            "publicationDate": date,
+            "abstract": abstract,
+            "authors": [{"name": "Edward Hu"}],
+            "venue": "ICLR",
+            "citationCount": 10,
+        }
+
+    s2.answer = answer
+    s2.record = record
+    monkeypatch.setattr(scholar_utils.requests, "get", get)
+    monkeypatch.setattr(scholar_utils, "_sleep", s2.sleeps.append, raising=False)
+    return s2
