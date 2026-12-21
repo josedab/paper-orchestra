@@ -1,7 +1,9 @@
 import json
 import shutil
 from collections import Counter
+from dataclasses import fields
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -214,6 +216,38 @@ def test_kill_after_the_literature_commit_keeps_outline_json(
     assert (run_dir / "outline.json").read_bytes() == outline
 
 
+def test_resume_never_commits_a_draft_left_by_a_kill(
+    fake_agents, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+
+    def write_then_die(agent, output_path):
+        Path(output_path).write_text("Draft of the first idea.\n")
+        raise fake_agents.SimulatedKill("killed before the sections commit")
+
+    monkeypatch.setattr(paper_writer.SectionWritingAgent, "run", write_then_die)
+    with pytest.raises(fake_agents.SimulatedKill):
+        paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    (run_dir / "raw_materials" / "idea_dense.md").write_text("A sharper idea.\n")
+    resumed_calls = []
+
+    def fail_silently_then_write(agent, output_path):
+        resumed_calls.append(output_path)
+        if len(resumed_calls) > 1:
+            Path(output_path).write_text("Draft of the sharper idea.\n")
+
+    monkeypatch.setattr(
+        paper_writer.SectionWritingAgent, "run", fail_silently_then_write
+    )
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    assert len(resumed_calls) == 2
+    assert (run_dir / "latex_writeup" / "raw_draft_paper.tex").read_text() == (
+        "Draft of the sharper idea.\n"
+    )
+
+
 @pytest.mark.parametrize("use_plotting", [False, True])
 @pytest.mark.parametrize("deleted", ["outline.json", "outline_v0.json"])
 def test_resume_publishes_the_literature_outline(
@@ -300,6 +334,29 @@ def test_plotting_keeps_unrelated_files_in_the_run_directory(fake_agents, paper_
     gallery = json.loads((run_dir / "plotting_results.json").read_text())
     assert [figure["image_path"] for figure in gallery] == ["figures/figure_1.jpg"]
     assert (run_dir / "figures" / "figure_1.jpg").read_bytes() == b"jpg"
+
+
+@pytest.mark.parametrize("use_plotting", [False, True])
+def test_journal_clears_only_pipeline_owned_roots(tmp_path, use_plotting):
+    owned_roots = {
+        "outline_v0.json",
+        "literature_agent_output",
+        "plotting_agent_output",
+        "latex_writeup",
+        "content_refinement_workdir",
+    }
+    placeholders = {
+        field.name: str(tmp_path) for field in fields(paper_writer._PaperRun)
+    }
+    run = paper_writer._PaperRun(**{**placeholders, "use_plotting": use_plotting})
+
+    roots = {
+        Path(output).parts[0]
+        for stage in paper_writer._stages(run).values()
+        for output in stage.outputs
+    }
+
+    assert roots - owned_roots == set()
 
 
 def test_published_user_figures_match_raw_materials(fake_agents, paper_dirs):

@@ -79,20 +79,25 @@ def test_hidden_file_in_an_output_directory_keeps_the_stage(tmp_path):
 PLOT = Stage(name="plot", version="1", inputs={}, settings={}, outputs=("figures",))
 
 
-def test_first_run_deletes_nothing(tmp_path):
+def test_run_clears_a_declared_file_and_keeps_its_sibling(tmp_path):
     figures = tmp_path / "figures"
     figures.mkdir()
     (figures / "plot.png").write_bytes(b"old png")
     (figures / "keep.svg").write_bytes(b"svg")
+    listings = []
+
+    def draw():
+        listings.append(sorted(path.name for path in figures.iterdir()))
+        (figures / "plot.png").write_bytes(b"png")
 
     StageJournal(str(tmp_path), resume=False).run(
-        PLOT, lambda: (figures / "plot.png").write_bytes(b"png")
+        replace(PLOT, outputs=("figures/plot.png",)), draw
     )
 
-    assert (figures / "keep.svg").read_bytes() == b"svg"
+    assert listings == [["keep.svg"]]
 
 
-def test_rerun_deletes_the_recorded_files_and_no_directory(tmp_path):
+def test_rerun_clears_a_declared_directory(tmp_path):
     figures = tmp_path / "figures"
     listings = []
 
@@ -107,7 +112,7 @@ def test_rerun_deletes_the_recorded_files_and_no_directory(tmp_path):
     assert StageJournal(str(tmp_path), resume=True).run(
         replace(PLOT, version="2"), draw
     )
-    assert listings == [[], ["drafts"]]
+    assert listings == [[], []]
 
 
 def fail_replace(src, dst):

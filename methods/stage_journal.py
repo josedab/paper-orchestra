@@ -15,6 +15,7 @@
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import threading
 from collections.abc import Callable
@@ -101,9 +102,13 @@ class StageJournal:
             else:
                 print(f" >> Reusing completed stage '{stage.name}'")
                 return False
-            for name in entry["outputs"]:
-                (self._run_dir / name).unlink(missing_ok=True)
 
+        for output in stage.outputs:
+            path = self._run_dir / output
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
         body()
         for output in stage.outputs:
             if not (self._run_dir / output).exists():
