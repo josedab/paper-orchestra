@@ -8,6 +8,7 @@ import threading
 import time
 from pathlib import Path
 
+import PIL.Image
 import pytest
 
 from llm_fakes import FakeCopilot, JsonRpcError, RuntimeCrash, copilot_model
@@ -32,8 +33,10 @@ from utils.llm._types import (
 pytestmark = pytest.mark.usefixtures("hermetic")
 
 ROOT = Path(__file__).resolve().parents[1]
-PNG = Image(b"png-bytes", "image/png")
-JPEG = Image(b"jpeg-bytes", "image/jpeg")
+PNG = Image(b"\x89PNG\r\n\x1a\nfixture", "image/png")
+JPEG = Image(b"\xff\xd8\xff\xe0fixture", "image/jpeg")
+WEBP = Image(b"RIFF\x0f\x00\x00\x00WEBPVP8 fixture", "image/webp")
+GIF = Image(b"GIF89afixture", "image/gif")
 PDF = Pdf(b"%PDF-1.4 fixture")
 
 
@@ -199,29 +202,75 @@ def test_a_model_without_vision_rejects_images_before_any_session(
     assert fake.created == []
 
 
-@pytest.mark.parametrize("mime_type", ["image/bmp", "image/tiff", "image/svg+xml"])
-def test_image_types_the_runtime_would_drop_fail_before_any_session(
-    make_provider, mime_type
+@pytest.mark.parametrize(
+    "name, file_format, kind",
+    [("figure.bmp", "BMP", "image/bmp"), ("figure.tiff", "TIFF", "image/tiff")],
+)
+def test_image_files_the_runtime_would_drop_fail_before_any_session(
+    tmp_path, make_provider, name, file_format, kind
+):
+    path = tmp_path / name
+    PIL.Image.new("RGB", (4, 4), "red").save(path, format=file_format)
+    image = Image.from_path(str(path))
+    fake = FakeCopilot([copilot_model("vision", vision=True)])
+    provider = make_provider(fake)
+
+    expected = f"Copilot takes PNG, JPEG, WebP and GIF images, not {kind}."
+    with pytest.raises(CapabilityError, match=re.escape(expected)) as caught:
+        provider.complete("vision", ask("Look.", PNG, image))
+
+    assert image.mime_type == "image/png", "Gemini keeps the extension fallback"
+    assert caught.value.capability is Capability.IMAGE_INPUT
+    assert fake.created == []
+
+
+@pytest.mark.parametrize(
+    "data",
+    [b'<svg xmlns="http://www.w3.org/2000/svg"/>', b"", b"not an image"],
+    ids=["svg", "empty", "text"],
+)
+def test_images_in_an_unrecognized_format_fail_before_any_session(
+    make_provider, data
 ):
     fake = FakeCopilot([copilot_model("vision", vision=True)])
     provider = make_provider(fake)
 
-    expected = f"Copilot takes PNG, JPEG, WebP and GIF images, not {mime_type}."
-    with pytest.raises(CapabilityError, match=re.escape(expected)) as caught:
-        provider.complete("vision", ask("Look.", PNG, Image(b"image", mime_type)))
+    expected = (
+        "Copilot takes PNG, JPEG, WebP and GIF images, "
+        "not images in an unrecognized format."
+    )
+    with pytest.raises(CapabilityError, match=re.escape(expected)):
+        provider.complete("vision", ask("Look.", Image(data, "image/png")))
 
-    assert caught.value.capability is Capability.IMAGE_INPUT
     assert fake.created == []
 
 
 def test_png_jpeg_webp_and_gif_images_reach_the_session(make_provider):
     fake = FakeCopilot([copilot_model("vision", vision=True)])
     provider = make_provider(fake)
-    types = ["image/png", "image/jpeg", "image/webp", "image/gif"]
 
-    provider.complete("vision", ask("Look.", *(Image(b"image", t) for t in types)))
+    provider.complete("vision", ask("Look.", PNG, JPEG, WEBP, GIF))
 
-    assert [blob["mimeType"] for blob in fake.sends[0]["attachments"]] == types
+    assert [blob["mimeType"] for blob in fake.sends[0]["attachments"]] == [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+    ]
+
+
+def test_images_go_out_with_the_type_their_bytes_show(tmp_path, make_provider):
+    path = tmp_path / "photo.dat"
+    PIL.Image.new("RGB", (4, 4), "red").save(path, format="JPEG")
+    image = Image.from_path(str(path))
+    fake = FakeCopilot([copilot_model("vision", vision=True)])
+    provider = make_provider(fake)
+
+    provider.complete("vision", ask("Look.", image))
+
+    assert fake.sends[0]["attachments"] == [
+        blob(Image(image.data, "image/jpeg"), 1, "jpg")
+    ]
 
 
 def test_an_unknown_model_lists_the_models_the_account_can_use(make_provider):

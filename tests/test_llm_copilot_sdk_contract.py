@@ -20,6 +20,8 @@ copilot = pytest.importorskip("copilot")
 sdk_session = pytest.importorskip("copilot.session")
 sdk_events = pytest.importorskip("copilot.session_events")
 
+PNG = Image(b"\x89PNG\r\n\x1a\nfixture", "image/png")
+
 
 def fields(cls):
     return {field.name for field in dataclasses.fields(cls)}
@@ -95,7 +97,7 @@ def test_the_sdk_factory_builds_an_empty_mode_client_on_a_spawned_runtime(
 
 
 def test_the_payloads_the_provider_sends_match_the_sdk_shapes():
-    _, attachments = _copilot._to_turn(["Look.", Image(b"png-bytes", "image/png")])
+    _, attachments = _copilot._to_turn(["Look.", PNG])
 
     assert set(attachments[0]) == keys(sdk_session.BlobAttachment)
     assert keys(sdk_session.SystemMessageReplaceConfig) == {"mode", "content"}
@@ -138,9 +140,8 @@ def test_catalog_image_count_and_size_limits_do_not_block_images():
         "supports": {"vision": True},
         "limits": {"vision": {"max_prompt_images": 1, "max_prompt_image_size": 8}},
     }
-    png = Image(b"png-bytes", "image/png")
     models = [catalog_model("one-image", one_small_image)]
-    assert ask_with_images("one-image", models, [png, png]) == "ok"
+    assert ask_with_images("one-image", models, [PNG, PNG]) == "ok"
 
 
 def test_the_provider_reads_vision_and_policy_from_real_catalog_models():
@@ -150,11 +151,10 @@ def test_the_provider_reads_vision_and_policy_from_real_catalog_models():
         catalog_model("text-only", {}),
         catalog_model("disabled", vision, policy="disabled"),
     ]
-    png = Image(b"png-bytes", "image/png")
 
-    assert ask_with_images("vision", models, [png]) == "ok"
+    assert ask_with_images("vision", models, [PNG]) == "ok"
     with pytest.raises(CapabilityError, match="does not accept images") as caught:
-        ask_with_images("text-only", models, [png])
+        ask_with_images("text-only", models, [PNG])
     assert caught.value.capability is Capability.IMAGE_INPUT
     with pytest.raises(ConfigError, match="copilot:disabled is not available"):
         ask_with_images("disabled", models, [])
