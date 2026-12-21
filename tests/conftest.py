@@ -64,6 +64,49 @@ OUTLINE = {
         }
     ],
 }
+VALID_OUTLINE = {
+    "plotting_plan": [],
+    "intro_related_work_plan": {
+        "introduction_strategy": {
+            "hook_hypothesis": "Fine-tuning a large model per task is expensive.",
+            "problem_gap_hypothesis": "Dense adapters waste most of their parameters.",
+            "search_directions": ["parameter-efficient fine-tuning"],
+        },
+        "related_work_strategy": {
+            "overview": "Compare adapter methods.",
+            "subsections": [
+                {
+                    "subsection_title": "2.1 Adapters",
+                    "methodology_cluster": "Adapter tuning",
+                    "sota_investigation_mission": "Find recent adapter methods.",
+                    "limitation_hypothesis": "Adapters keep redundant weights.",
+                    "limitation_search_queries": ["adapter parameter redundancy"],
+                    "bridge_to_our_method": "Sparse adapters drop them.",
+                }
+            ],
+        },
+    },
+    "section_plan": [
+        {
+            "section_title": "3. Method",
+            "subsections": [
+                {
+                    "subsection_title": "3.1 Sparse adapters",
+                    "content_bullets": ["Mask most adapter weights."],
+                    "citation_hints": ["the paper that introduced LoRA"],
+                }
+            ],
+        }
+    ],
+}
+PLANNED_FIGURE = {
+    "figure_id": "fig_accuracy",
+    "title": "Accuracy",
+    "plot_type": "plot",
+    "data_source": "experimental_log.md",
+    "objective": "Show accuracy per method.",
+    "aspect_ratio": "16:9",
+}
 CITATION_MAP = {
     "Hu2022Lora": {
         "title": "LoRA: Low-Rank Adaptation of Large Language Models",
@@ -326,7 +369,12 @@ def fake_agents(monkeypatch):
             output_filepath=None,
         ):
             call_number = record("OutlineAgent")
-            outline = {"plotting_plan": agents.plotting_plan}
+            outline = {
+                **VALID_OUTLINE,
+                "plotting_plan": [
+                    {**PLANNED_FIGURE, **figure} for figure in agents.plotting_plan
+                ],
+            }
             if call_number == agents.invalid_outline_on:
                 outline = agents.invalid_outline
             Path(output_filepath).write_text(json.dumps(outline))

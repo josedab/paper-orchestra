@@ -1,0 +1,124 @@
+import copy
+
+import pytest
+from conftest import PLANNED_FIGURE, VALID_OUTLINE
+
+from methods.outline import Outline
+from methods.prompts.outline_agent import outline_agent_system_prompt
+from utils import llm
+
+INTRO = ("intro_related_work_plan", "introduction_strategy")
+RELATED = ("intro_related_work_plan", "related_work_strategy")
+FIRST_SUBSECTION = ("section_plan", 0, "subsections", 0)
+REMOVED = object()
+
+
+def edited(*edits):
+    outline = copy.deepcopy(VALID_OUTLINE)
+    for path, value in edits:
+        *parents, key = path
+        target = outline
+        for parent in parents:
+            target = target[parent]
+        if value is REMOVED:
+            del target[key]
+        else:
+            target[key] = value
+    return outline
+
+
+def test_the_outline_prompt_example_is_a_valid_outline():
+    example = llm.parse_json(outline_agent_system_prompt.format(cutoff_date="2024-10"))
+    Outline.model_validate(example)
+
+
+@pytest.mark.parametrize(
+    "outline",
+    [
+        VALID_OUTLINE,
+        edited((("section_plan", 0, "subsections"), REMOVED)),
+        edited(
+            ((*INTRO, "search_directions"), []),
+            ((*RELATED, "subsections"), []),
+        ),
+        edited(
+            ((*INTRO, "search_directions"), []),
+            ((*RELATED, "subsections", 0, "limitation_search_queries"), []),
+            ((*FIRST_SUBSECTION, "citation_hints"), []),
+        ),
+        edited(
+            (("plotting_plan",), [PLANNED_FIGURE, {**PLANNED_FIGURE, "figure_id": "b"}])
+        ),
+    ],
+    ids=[
+        "complete",
+        "section_without_subsections",
+        "only_a_citation_hint",
+        "only_a_related_work_cluster",
+        "two_figures",
+    ],
+)
+def test_an_outline_the_pipeline_can_use_is_valid(outline):
+    Outline.model_validate(outline)
+
+
+@pytest.mark.parametrize(
+    "outline",
+    [
+        {},
+        edited((("section_plan",), REMOVED)),
+        {
+            **edited((("intro_related_work_plan",), REMOVED)),
+            "intro_related_work": VALID_OUTLINE["intro_related_work_plan"],
+        },
+        edited(((*INTRO, "search_directions"), REMOVED)),
+        edited(((*FIRST_SUBSECTION, "content_bullets"), [1])),
+        edited((("plotting_plan",), [{**PLANNED_FIGURE, "plot_type": "bar chart"}])),
+        edited(
+            ((*INTRO, "search_directions"), []),
+            ((*RELATED, "subsections"), []),
+            ((*FIRST_SUBSECTION, "citation_hints"), []),
+        ),
+        edited(
+            (
+                ("plotting_plan",),
+                [
+                    {
+                        key: PLANNED_FIGURE[key]
+                        for key in PLANNED_FIGURE.keys() - {"figure_id"}
+                    }
+                ],
+            )
+        ),
+        edited((("plotting_plan",), [{**PLANNED_FIGURE, "figure_id": " "}])),
+        edited(
+            (
+                ("plotting_plan",),
+                [
+                    {**PLANNED_FIGURE, "figure_id": "Fig A"},
+                    {**PLANNED_FIGURE, "figure_id": "fig_a"},
+                ],
+            )
+        ),
+    ],
+    ids=[
+        "empty",
+        "no_section_plan",
+        "mis_keyed_plan",
+        "no_search_directions",
+        "bullet_not_text",
+        "unknown_plot_type",
+        "no_search_task",
+        "figure_without_id",
+        "blank_figure_id",
+        "figure_ids_naming_one_file",
+    ],
+)
+def test_an_outline_the_pipeline_cannot_use_is_rejected(outline):
+    with pytest.raises(ValueError):
+        Outline.model_validate(outline)
+
+
+def test_keys_the_prompt_does_not_ask_for_are_dropped():
+    outline = Outline.model_validate({**VALID_OUTLINE, "notes": "draft"})
+    assert outline.model_dump() == VALID_OUTLINE
