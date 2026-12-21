@@ -5,7 +5,6 @@ def fail_replace(src, dst):
     raise OSError("simulated replace failure")
 
 
-@pytest.mark.xfail(strict=True, reason="methods.run_report does not exist")
 def test_report_write_is_atomic(tmp_path, monkeypatch):
     from methods.run_report import RunReport
 

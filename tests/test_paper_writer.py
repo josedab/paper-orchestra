@@ -523,7 +523,6 @@ def run_report(run_dir):
     return json.loads((run_dir / "run_report.json").read_text())
 
 
-@pytest.mark.xfail(strict=True, reason="there is no run report")
 def test_clean_and_resumed_runs_report_ran_then_reused(fake_agents, paper_dirs):
     run_dir, template_dir = paper_dirs
     stages = ("outline", "literature", "sections", "refinement")
@@ -546,7 +545,6 @@ def test_clean_and_resumed_runs_report_ran_then_reused(fake_agents, paper_dirs):
     }
 
 
-@pytest.mark.xfail(strict=True, reason="the journal keeps no stage outcome")
 def test_a_degraded_stage_stays_degraded_when_reused(
     fake_agents, paper_dirs, monkeypatch
 ):
@@ -572,7 +570,6 @@ def test_a_degraded_stage_stays_degraded_when_reused(
     }
 
 
-@pytest.mark.xfail(strict=True, reason="the driver retries a ConfigError")
 @pytest.mark.parametrize("failing_stage", ["outline", "plotting"])
 def test_a_config_error_stops_the_run_after_one_try(
     fake_agents, paper_dirs, monkeypatch, failing_stage
@@ -600,7 +597,6 @@ def test_a_config_error_stops_the_run_after_one_try(
     assert report["stages"][failing_stage]["state"] == "failed"
 
 
-@pytest.mark.xfail(strict=True, reason="StageFailed does not exist")
 def test_a_failed_literature_stage_is_not_journaled_or_retried(
     fake_agents, paper_dirs, monkeypatch
 ):

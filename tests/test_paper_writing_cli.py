@@ -71,7 +71,6 @@ def test_resume_after_a_kill_reruns_only_the_unfinished_stages(
     assert (output_dir / "final_paper.pdf").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="main ignores the driver's False")
 def test_a_failed_run_exits_non_zero(paper_dirs, tmp_path, monkeypatch):
     run_dir, template_dir = paper_dirs
     monkeypatch.setattr(paper_writer, "write_single_paper", lambda **kwargs: False)
@@ -83,7 +82,6 @@ def test_a_failed_run_exits_non_zero(paper_dirs, tmp_path, monkeypatch):
     assert exited.value.code == 1
 
 
-@pytest.mark.xfail(strict=True, reason="a ConfigError escapes main as a traceback")
 def test_a_config_error_exits_non_zero_with_its_message(
     paper_dirs, tmp_path, monkeypatch, capsys
 ):
@@ -104,7 +102,6 @@ def test_a_config_error_exits_non_zero_with_its_message(
     )
 
 
-@pytest.mark.xfail(strict=True, reason="there is no run report or warning")
 def test_a_degraded_run_exits_zero_and_names_the_report(
     fake_agents, paper_dirs, tmp_path, monkeypatch, capsys
 ):

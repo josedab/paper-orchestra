@@ -162,7 +162,6 @@ def test_failed_save_reruns_the_stage_on_the_same_journal(tmp_path, monkeypatch)
     assert journal.run(DRAFT, write(tmp_path / "draft.tex"))
 
 
-@pytest.mark.xfail(strict=True, reason="the journal keeps no stage outcome")
 def test_a_reused_stage_keeps_its_recorded_outcome(tmp_path):
     outcome = {"degraded": ["two figures were not drawn"], "details": {"drawn": 1}}
 
