@@ -15,7 +15,6 @@
 import hashlib
 import json
 import os
-import shutil
 import tempfile
 import threading
 from collections.abc import Callable
@@ -37,16 +36,21 @@ def _hash(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def _files(directory: Path):
+    return (
+        file
+        for file in directory.rglob("*")
+        if file.is_file()
+        and not any(part.startswith(".") for part in file.relative_to(directory).parts)
+    )
+
+
 def _digest(path: Path) -> str:
     if path.is_dir():
         return _hash(
             sorted(
                 (file.relative_to(path).as_posix(), _digest(file))
-                for file in path.rglob("*")
-                if file.is_file()
-                and not any(
-                    part.startswith(".") for part in file.relative_to(path).parts
-                )
+                for file in _files(path)
             )
         )
     if path.is_file():
@@ -95,13 +99,9 @@ class StageJournal:
             else:
                 print(f" >> Reusing completed stage '{stage.name}'")
                 return False
+            for name in entry["outputs"]:
+                (self._run_dir / name).unlink(missing_ok=True)
 
-        for output in stage.outputs:
-            path = self._run_dir / output
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink(missing_ok=True)
         body()
         for output in stage.outputs:
             if not (self._run_dir / output).exists():
@@ -122,7 +122,13 @@ class StageJournal:
         return True
 
     def _digest_outputs(self, stage: Stage) -> dict[str, str]:
-        return {output: _digest(self._run_dir / output) for output in stage.outputs}
+        files = []
+        for output in stage.outputs:
+            path = self._run_dir / output
+            files.extend(_files(path) if path.is_dir() else [path])
+        return {
+            file.relative_to(self._run_dir).as_posix(): _digest(file) for file in files
+        }
 
     def _save(self, stages: dict):
         fd, tmp_path = tempfile.mkstemp(

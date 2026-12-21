@@ -336,7 +336,7 @@ def fake_agents(monkeypatch):
             record("PlottingAgent")
             plan = json.loads(Path(outline_json_path).read_text())["plotting_plan"]
             figures_dir = Path(output_filepath).parent / "figures"
-            figures_dir.mkdir(exist_ok=True)
+            figures_dir.mkdir(parents=True, exist_ok=True)
             results = []
             for figure in plan:
                 figure_id = figure["figure_id"].replace(" ", "_").lower()

@@ -181,6 +181,29 @@ def test_resume_drops_a_stale_published_figure(fake_agents, paper_dirs):
     assert sorted(files(published)) == ["figure_1.jpg", "info.json"]
 
 
+def test_plotting_keeps_unrelated_files_in_the_run_directory(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    original = run_dir / "figures" / "my-original.svg"
+    original.parent.mkdir()
+    original.write_bytes(b"<svg/>")
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=True
+    )
+    assert original.exists()
+
+    (run_dir / "raw_materials" / "idea_dense.md").write_text("A sharper idea.\n")
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=True, resume=True
+    )
+
+    assert fake_agents.counts["PlottingAgent"] == 2
+    assert original.read_bytes() == b"<svg/>"
+    gallery = json.loads((run_dir / "plotting_results.json").read_text())
+    assert [figure["image_path"] for figure in gallery] == ["figures/figure_1.jpg"]
+    assert (run_dir / "figures" / "figure_1.jpg").read_bytes() == b"jpg"
+
+
 def test_published_user_figures_match_raw_materials(fake_agents, paper_dirs):
     run_dir, template_dir = paper_dirs
     user_figures = run_dir / "raw_materials" / "figures"

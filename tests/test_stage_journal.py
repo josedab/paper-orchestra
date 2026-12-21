@@ -76,6 +76,40 @@ def test_hidden_file_in_an_output_directory_keeps_the_stage(tmp_path):
     assert not StageJournal(str(tmp_path), resume=True).run(plot, draw)
 
 
+PLOT = Stage(name="plot", version="1", inputs={}, settings={}, outputs=("figures",))
+
+
+def test_first_run_deletes_nothing(tmp_path):
+    figures = tmp_path / "figures"
+    figures.mkdir()
+    (figures / "plot.png").write_bytes(b"old png")
+    (figures / "keep.svg").write_bytes(b"svg")
+
+    StageJournal(str(tmp_path), resume=False).run(
+        PLOT, lambda: (figures / "plot.png").write_bytes(b"png")
+    )
+
+    assert (figures / "keep.svg").read_bytes() == b"svg"
+
+
+def test_rerun_deletes_the_recorded_files_and_no_directory(tmp_path):
+    figures = tmp_path / "figures"
+    listings = []
+
+    def draw():
+        listings.append(sorted(path.name for path in figures.rglob("*")))
+        figures.mkdir(exist_ok=True)
+        (figures / "plot.png").write_bytes(b"png")
+
+    StageJournal(str(tmp_path), resume=False).run(PLOT, draw)
+    (figures / "drafts").mkdir()
+
+    assert StageJournal(str(tmp_path), resume=True).run(
+        replace(PLOT, version="2"), draw
+    )
+    assert listings == [[], ["drafts"]]
+
+
 def fail_replace(src, dst):
     raise OSError("simulated replace failure")
 

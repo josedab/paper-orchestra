@@ -54,6 +54,7 @@ class _PaperRun:
     literature_agent_output_dir: str
     outline_v1_path: str
     citation_map_path: str
+    plotting_agent_output_dir: str
     plotting_results_path: str
     raw_draft_tex_path: str
     content_refinement_workdir: str
@@ -118,7 +119,10 @@ def _stages(run: _PaperRun):
                 "image_model_name": run.image_model_name,
                 "plotting_max_critic_rounds": run.plotting_max_critic_rounds,
             },
-            outputs=("plotting_results.json", "figures"),
+            outputs=(
+                "plotting_agent_output/plotting_results.json",
+                "plotting_agent_output/figures",
+            ),
             after=("outline",),
         ),
         Stage(
@@ -210,19 +214,23 @@ def _rebuild_latex_writeup(run: _PaperRun):
 def _publish_figures(run: _PaperRun):
     with open(run.plotting_results_path) as f:
         plot_results = json.load(f)
+    shutil.copy(
+        run.plotting_results_path, osp.join(run.base_dir, "plotting_results.json")
+    )
 
     os.makedirs(run.figures_dir, exist_ok=True)
     figures_info = []
     for plot_obj in plot_results:
         if "image_path" in plot_obj:
-            src_plot = osp.join(run.base_dir, plot_obj["image_path"])
-            dst_plot = osp.join(run.latex_writeup_dir, plot_obj["image_path"])
+            src_plot = osp.join(run.plotting_agent_output_dir, plot_obj["image_path"])
             if osp.exists(src_plot):
-                os.makedirs(osp.dirname(dst_plot), exist_ok=True)
-                shutil.copy(src_plot, dst_plot)
+                for dst_dir in (run.base_dir, run.latex_writeup_dir):
+                    dst_plot = osp.join(dst_dir, plot_obj["image_path"])
+                    os.makedirs(osp.dirname(dst_plot), exist_ok=True)
+                    shutil.copy(src_plot, dst_plot)
                 figures_info.append(
                     {
-                        "name": osp.basename(dst_plot),
+                        "name": osp.basename(src_plot),
                         "caption": plot_obj.get("caption", ""),
                     }
                 )
@@ -299,6 +307,7 @@ def write_single_paper(
     latex_writeup_dir = osp.join(base_dir, "latex_writeup")
     figures_dir = osp.join(latex_writeup_dir, "figures")
     literature_agent_output_dir = osp.join(base_dir, "literature_agent_output")
+    plotting_agent_output_dir = osp.join(base_dir, "plotting_agent_output")
     content_refinement_workdir = osp.join(base_dir, "content_refinement_workdir")
     run = _PaperRun(
         base_dir=base_dir,
@@ -319,7 +328,10 @@ def write_single_paper(
         literature_agent_output_dir=literature_agent_output_dir,
         outline_v1_path=osp.join(literature_agent_output_dir, "outline_v1.json"),
         citation_map_path=osp.join(literature_agent_output_dir, "citation_map.json"),
-        plotting_results_path=osp.join(base_dir, "plotting_results.json"),
+        plotting_agent_output_dir=plotting_agent_output_dir,
+        plotting_results_path=osp.join(
+            plotting_agent_output_dir, "plotting_results.json"
+        ),
         raw_draft_tex_path=osp.join(latex_writeup_dir, "raw_draft_paper.tex"),
         content_refinement_workdir=content_refinement_workdir,
         refined_pdf_path=osp.join(
