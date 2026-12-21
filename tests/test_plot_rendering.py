@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from methods.agents import plotting_agent
-from utils import paper_banana_utils, plot_sandbox
+from utils import llm, paper_banana_utils, plot_sandbox
 from utils.paper_banana_utils import execute_plot_code_worker
 from utils.plot_sandbox import RenderResult, render_plot
 
@@ -230,3 +230,47 @@ def test_failed_figure_keeps_its_error_when_captioning_would_fail(
 
     assert result["base64_img"] is None
     assert result["render_error"] == failed.error
+
+
+@pytest.mark.xfail(
+    strict=True, reason="an unparseable critique reads as no changes needed"
+)
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I could not decide, sorry.",
+        "[]",
+        "{}",
+        '{"revised_description": "Use larger bars."}',
+        '{"critic_suggestions": ""}',
+    ],
+)
+def test_an_unparseable_critique_is_a_failed_critique(monkeypatch, tmp_path, reply):
+    fake_figure_steps(monkeypatch, [RenderResult(base64_image="aW1hZ2U=")])
+    monkeypatch.setattr(
+        paper_banana_utils.llm, "generate", lambda model, parts, **kwargs: reply
+    )
+
+    result = plotting_agent.process_single_figure(
+        {"figure_id": "fig1", "plot_type": "plot"}, str(tmp_path), max_critic_rounds=2
+    )
+
+    assert [sorted(entry) for entry in result["critic_history"]] == [
+        ["failed", "round"]
+    ]
+    assert result["critic_history"][0]["failed"].startswith("CritiqueFailed: ")
+    assert result["base64_img"] == "aW1hZ2U="
+
+
+@pytest.mark.xfail(strict=True, reason="the critic loop swallows a ConfigError")
+def test_a_config_error_in_the_critic_reaches_the_caller(monkeypatch, tmp_path):
+    def misconfigured(model, parts, **kwargs):
+        raise llm.ConfigError("Missing GEMINI_API_KEY.")
+
+    fake_figure_steps(monkeypatch, [RenderResult(base64_image="aW1hZ2U=")])
+    monkeypatch.setattr(paper_banana_utils.llm, "generate", misconfigured)
+
+    with pytest.raises(llm.ConfigError, match="GEMINI_API_KEY"):
+        plotting_agent.process_single_figure(
+            {"figure_id": "fig1", "plot_type": "plot"}, str(tmp_path)
+        )

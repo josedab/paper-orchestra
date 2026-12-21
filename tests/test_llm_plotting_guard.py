@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from methods import paper_writer
 from methods.agents import plotting_agent
 from methods.agents.plotting_agent import PlottingAgent, process_single_figure
 from utils import llm
@@ -73,3 +74,75 @@ def test_the_default_gemini_image_model_passes_without_credentials(
 ):
     plan = {"figure_id": "Figure 1", "plot_type": "diagram"}
     assert process_single_figure(plan, str(tmp_path))["task_name"] == "diagram"
+
+
+@pytest.mark.xfail(
+    strict=True, reason="PlottingAgent drops a figure on any ConfigError"
+)
+@pytest.mark.parametrize(
+    "error",
+    [
+        llm.ConfigError("Missing GEMINI_API_KEY."),
+        llm.CapabilityError(
+            llm.parse_model("copilot:gpt-5"), llm.Capability.IMAGE_INPUT
+        ),
+    ],
+    ids=["config_error", "image_input"],
+)
+def test_a_config_error_other_than_image_generation_stops_the_stage(
+    tmp_path, model_steps, monkeypatch, error
+):
+    def misconfigured(**kwargs):
+        raise error
+
+    monkeypatch.setattr(plotting_agent, "retrieve_few_shot_examples", misconfigured)
+    outline = tmp_path / "outline.json"
+    outline.write_text(
+        json.dumps({"plotting_plan": [{"figure_id": "Figure 1", "plot_type": "plot"}]})
+    )
+
+    with pytest.raises(type(error)):
+        PlottingAgent().run(str(outline), str(tmp_path))
+
+
+@pytest.mark.xfail(
+    strict=True, reason="plotting reports no planned or produced figures"
+)
+def test_plotting_reports_figures_planned_against_produced(
+    fake_agents, paper_dirs, model_steps, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+
+    def critic_is_down(**kwargs):
+        raise llm.CallFailed(llm.parse_model("gemini:fake"), 5, False, "503")
+
+    monkeypatch.setattr(paper_writer, "PlottingAgent", PlottingAgent)
+    monkeypatch.setattr(plotting_agent, "critique_and_revise_figure", critic_is_down)
+    fake_agents.plotting_plan = [
+        {"figure_id": "Figure 1", "title": "Accuracy", "plot_type": "plot"},
+        {"figure_id": "Figure 2", "title": "Method", "plot_type": "diagram"},
+    ]
+
+    assert paper_writer.write_single_paper(
+        str(run_dir),
+        str(template_dir),
+        use_plotting=True,
+        image_model_name="copilot:gpt-5",
+    )
+
+    report = json.loads((run_dir / "run_report.json").read_text())
+    assert report["status"] == "degraded"
+    plotting = report["stages"]["plotting"]
+    assert plotting["degraded"] == [
+        "figures not produced: 1 of 2 planned",
+        "failed critic rounds: 1",
+    ]
+    not_produced = plotting["details"].pop("figures_not_produced")
+    assert [
+        (figure["figure_id"], figure["reason"].split(":")[0]) for figure in not_produced
+    ] == [("Figure 2", "CapabilityError")]
+    assert plotting["details"] == {
+        "figures_planned": 2,
+        "figures_produced": 1,
+        "critic_failures": 1,
+    }
