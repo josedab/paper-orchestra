@@ -17,17 +17,151 @@ import os.path as osp
 import shutil
 import traceback
 import json
+import time
 import tqdm
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 
 from methods.agents.outline_agent import OutlineAgent
 from methods.agents.literature_review_agent import HybridLiteratureAgent
+from methods.agents.plotting_agent import PlottingAgent
 from methods.agents.section_writing_agent import SectionWritingAgent
 from methods.agents.content_refinement_agent import ContentRefinementAgent
 
 from utils.common_utils import (
     create_log_folder,
 )
+
+
+@dataclass(frozen=True)
+class _PaperRun:
+    base_dir: str
+    latex_template_dir: str
+    materials_dir: str
+    idea_file_path: str
+    experimental_log_file_path: str
+    latex_writeup_dir: str
+    latex_template_path: str
+    guidelines_path: str
+    figures_dir: str
+    figures_info_path: str
+    outline_file_path: str
+    literature_agent_output_dir: str
+    citation_map_path: str
+    plotting_results_path: str
+    raw_draft_tex_path: str
+    content_refinement_workdir: str
+    final_pdf_path: str
+    writer_model_name: str
+    reflection_model_name: str
+    research_cutoff: str
+    use_plotting: bool
+    plotting_model_name: str
+    image_model_name: str
+    plotting_max_critic_rounds: int
+
+
+def _run_outline(run: _PaperRun):
+    OutlineAgent(model_name=run.writer_model_name, cutoff_date=run.research_cutoff).run(
+        idea_file=run.idea_file_path,
+        experimental_log_file=run.experimental_log_file_path,
+        latex_template_file=run.latex_template_path,
+        conference_guidelines_file=run.guidelines_path,
+        output_filepath=run.outline_file_path,
+    )
+
+
+def _run_literature(run: _PaperRun):
+    HybridLiteratureAgent(
+        idea_path=run.idea_file_path,
+        experimental_log_path=run.experimental_log_file_path,
+        latex_template_path=run.latex_template_path,
+        conference_guidelines_path=run.guidelines_path,
+        output_dir=run.literature_agent_output_dir,
+        model_name=run.writer_model_name,
+        max_workers=3,
+    ).run(
+        outline_path=run.outline_file_path,
+        cutoff_date=run.research_cutoff,
+    )
+
+
+def _run_plotting(run: _PaperRun):
+    return PlottingAgent(
+        model_name=run.plotting_model_name,
+        image_model_name=run.image_model_name,
+        max_critic_rounds=run.plotting_max_critic_rounds,
+    ).run(
+        outline_json_path=run.outline_file_path,
+        raw_materials_dir=run.materials_dir,
+        output_filepath=run.plotting_results_path,
+    )
+
+
+def _publish_figures(run: _PaperRun, plot_results):
+    figures_info = []
+    for plot_obj in plot_results:
+        if "image_path" in plot_obj:
+            src_plot = osp.join(run.base_dir, plot_obj["image_path"])
+            dst_plot = osp.join(run.latex_writeup_dir, plot_obj["image_path"])
+            if osp.exists(src_plot):
+                os.makedirs(osp.dirname(dst_plot), exist_ok=True)
+                shutil.copy(src_plot, dst_plot)
+                figures_info.append(
+                    {
+                        "name": osp.basename(dst_plot),
+                        "caption": plot_obj.get("caption", ""),
+                    }
+                )
+
+    with open(run.figures_info_path, "w") as f:
+        json.dump(figures_info, f, indent=4)
+
+
+def _publish_literature(run: _PaperRun):
+    shutil.copy(
+        osp.join(run.literature_agent_output_dir, "outline_v1.json"),
+        run.outline_file_path,
+    )
+    shutil.copy(
+        osp.join(run.literature_agent_output_dir, "updated_template.tex"),
+        run.latex_template_path,
+    )
+    shutil.copy(
+        osp.join(run.literature_agent_output_dir, "references.bib"),
+        osp.join(run.latex_writeup_dir, "references.bib"),
+    )
+
+
+def _run_sections(run: _PaperRun):
+    SectionWritingAgent(
+        outline_path=run.outline_file_path,
+        template_path=run.latex_template_path,
+        idea_path=run.idea_file_path,
+        experimental_log_path=run.experimental_log_file_path,
+        citation_map_path=run.citation_map_path,
+        figures_info_path=run.figures_info_path,
+        guidelines_path=run.guidelines_path,
+        model_name=run.writer_model_name,
+    ).run(output_path=run.raw_draft_tex_path)
+
+
+def _run_refinement(run: _PaperRun):
+    if osp.exists(run.content_refinement_workdir):
+        shutil.rmtree(run.content_refinement_workdir)
+    os.makedirs(run.content_refinement_workdir, exist_ok=True)
+    shutil.copytree(
+        run.latex_writeup_dir, run.content_refinement_workdir, dirs_exist_ok=True
+    )
+
+    return ContentRefinementAgent(
+        experimental_log_path=run.experimental_log_file_path,
+        citation_map_path=run.citation_map_path,
+        guidelines_path=run.guidelines_path,
+        model_name=run.reflection_model_name,
+        max_reflections=3,
+        work_dir=run.content_refinement_workdir,
+    ).run(texfile_path=run.raw_draft_tex_path)
 
 
 def write_single_paper(
@@ -38,162 +172,140 @@ def write_single_paper(
     writer_model_name: str = "gemini-3.1-pro-preview",
     reflection_model_name: str = "gemini-3.1-pro-preview",
     research_cutoff: str = "2024-11",
+    *,
+    use_plotting: bool = False,
+    plotting_model_name: str = "gemini-3.1-pro-preview",
+    image_model_name: str = "gemini-3-pro-image-preview",
+    plotting_max_critic_rounds: int = 3,
 ):
-    latex_writeup_dir = osp.join(base_dir, "latex_writeup")
-    pdf_file = osp.join(base_dir, "final_paper.pdf")
-
-    if osp.exists(latex_writeup_dir):
-        shutil.rmtree(latex_writeup_dir)
-    if osp.exists(pdf_file):
-        os.remove(pdf_file)
+    time_log = {"Start_Time_Absolute": time.time()}
 
     materials_dir = osp.join(base_dir, "raw_materials")
+    latex_writeup_dir = osp.join(base_dir, "latex_writeup")
+    figures_dir = osp.join(latex_writeup_dir, "figures")
+    literature_agent_output_dir = osp.join(base_dir, "literature_agent_output")
+    run = _PaperRun(
+        base_dir=base_dir,
+        latex_template_dir=latex_template_dir,
+        materials_dir=materials_dir,
+        idea_file_path=osp.join(materials_dir, idea_filename),
+        experimental_log_file_path=osp.join(materials_dir, experimental_log_filename),
+        latex_writeup_dir=latex_writeup_dir,
+        latex_template_path=osp.join(latex_writeup_dir, "template.tex"),
+        guidelines_path=osp.join(latex_writeup_dir, "guidelines.md"),
+        figures_dir=figures_dir,
+        figures_info_path=osp.join(figures_dir, "info.json"),
+        outline_file_path=osp.join(base_dir, "outline.json"),
+        literature_agent_output_dir=literature_agent_output_dir,
+        citation_map_path=osp.join(literature_agent_output_dir, "citation_map.json"),
+        plotting_results_path=osp.join(base_dir, "plotting_results.json"),
+        raw_draft_tex_path=osp.join(latex_writeup_dir, "raw_draft_paper.tex"),
+        content_refinement_workdir=osp.join(base_dir, "content_refinement_workdir"),
+        final_pdf_path=osp.join(base_dir, "final_paper.pdf"),
+        writer_model_name=writer_model_name,
+        reflection_model_name=reflection_model_name,
+        research_cutoff=research_cutoff,
+        use_plotting=use_plotting,
+        plotting_model_name=plotting_model_name,
+        image_model_name=image_model_name,
+        plotting_max_critic_rounds=plotting_max_critic_rounds,
+    )
 
-    old_figure_dir = osp.join(materials_dir, "figures")
-    new_figure_dir = osp.join(latex_writeup_dir, "figures")
-    if osp.exists(old_figure_dir):
-        shutil.copytree(old_figure_dir, new_figure_dir, dirs_exist_ok=True)
-    figures_dir = new_figure_dir
+    if osp.exists(run.latex_writeup_dir):
+        shutil.rmtree(run.latex_writeup_dir)
+    if osp.exists(run.final_pdf_path):
+        os.remove(run.final_pdf_path)
+
+    user_figures_dir = osp.join(run.materials_dir, "figures")
+    if run.use_plotting:
+        os.makedirs(run.figures_dir, exist_ok=True)
+    elif osp.exists(user_figures_dir):
+        shutil.copytree(user_figures_dir, run.figures_dir, dirs_exist_ok=True)
 
     max_n_tries = 3
-    cur_try = 0
-    succeed = False
-
-    while (not succeed) and (cur_try < max_n_tries):
+    for cur_try in range(max_n_tries):
         try:
             assert osp.exists(
-                materials_dir
-            ), f"Please make sure '{materials_dir}' exists!"
-
-            shutil.copytree(latex_template_dir, latex_writeup_dir, dirs_exist_ok=True)
-
-            guidelines_path = osp.join(latex_writeup_dir, "guidelines.md")
-            latex_template_path = osp.join(latex_writeup_dir, "template.tex")
-
-            idea_file_path = osp.join(materials_dir, idea_filename)
-            experimental_log_file_path = osp.join(
-                materials_dir, experimental_log_filename
-            )
-
-            assert osp.exists(
-                guidelines_path
-            ), f"No guidelines file detected at '{guidelines_path}'!"
-            assert osp.exists(
-                latex_template_path
-            ), f"No template file detected at '{latex_template_path}'!"
-            assert osp.exists(
-                idea_file_path
-            ), f"No idea file detected at '{idea_file_path}'!"
-            assert osp.exists(
-                experimental_log_file_path
-            ), f"No experimental log file detected at '{experimental_log_file_path}'!"
-
-            ###############################################################################################
-            # Step 1: Call outline agent
-            outline_agent = OutlineAgent(
-                model_name=writer_model_name, cutoff_date=research_cutoff
-            )
-            outline_file_path = osp.join(base_dir, "outline.json")
-            outline_agent.run(
-                idea_file=idea_file_path,
-                experimental_log_file=experimental_log_file_path,
-                latex_template_file=latex_template_path,
-                conference_guidelines_file=guidelines_path,
-                output_filepath=outline_file_path,
-            )
-
-            ###############################################################################################
-            # Step 2: Call HybridLiteratureAgent
-            literature_agent_output_dir = osp.join(base_dir, "literature_agent_output")
-            literature_agent = HybridLiteratureAgent(
-                idea_path=idea_file_path,
-                experimental_log_path=experimental_log_file_path,
-                latex_template_path=latex_template_path,
-                conference_guidelines_path=guidelines_path,
-                output_dir=literature_agent_output_dir,
-                model_name=writer_model_name,
-                max_workers=3,
-            )
-            literature_agent.run(
-                outline_path=outline_file_path,
-                cutoff_date=research_cutoff,
-            )
-            shutil.copy(
-                osp.join(literature_agent_output_dir, "outline_v1.json"),
-                outline_file_path,
-            )
-            shutil.copy(
-                osp.join(literature_agent_output_dir, "updated_template.tex"),
-                osp.join(latex_writeup_dir, "template.tex"),
-            )
-            shutil.copy(
-                osp.join(literature_agent_output_dir, "references.bib"),
-                osp.join(latex_writeup_dir, "references.bib"),
-            )
-
-            ###############################################################################################
-            # Step 3. Call SectionWritingAgent
-            citation_map_path = osp.join(
-                literature_agent_output_dir, "citation_map.json"
-            )
-            section_writing_agent = SectionWritingAgent(
-                outline_path=outline_file_path,
-                template_path=osp.join(latex_writeup_dir, "template.tex"),
-                idea_path=idea_file_path,
-                experimental_log_path=experimental_log_file_path,
-                citation_map_path=citation_map_path,
-                figures_info_path=osp.join(figures_dir, "info.json"),
-                guidelines_path=guidelines_path,
-                model_name=writer_model_name,
-            )
-            raw_draft_tex_path = osp.join(latex_writeup_dir, "raw_draft_paper.tex")
-            section_writing_agent.run(output_path=raw_draft_tex_path)
-
-            ###############################################################################################
-            # Step 4: Content Reflection
-            content_refinement_workdir = os.path.join(
-                base_dir, "content_refinement_workdir"
-            )
-            if os.path.exists(content_refinement_workdir):
-                shutil.rmtree(content_refinement_workdir)
-            os.makedirs(content_refinement_workdir, exist_ok=True)
+                run.materials_dir
+            ), f"Please make sure '{run.materials_dir}' exists!"
 
             shutil.copytree(
-                latex_writeup_dir,
-                content_refinement_workdir,
-                dirs_exist_ok=True,
+                run.latex_template_dir, run.latex_writeup_dir, dirs_exist_ok=True
             )
 
-            content_refinement_agent = ContentRefinementAgent(
-                experimental_log_path=experimental_log_file_path,
-                citation_map_path=citation_map_path,
-                guidelines_path=guidelines_path,
-                model_name=reflection_model_name,
-                max_reflections=3,
-                work_dir=content_refinement_workdir,
-            )
-            content_refinment_agent_output_pdf_path = content_refinement_agent.run(
-                texfile_path=raw_draft_tex_path
-            )
             assert osp.exists(
-                content_refinment_agent_output_pdf_path
-            ), f"Content Refinement Agent failed to produce final PDF at {content_refinment_agent_output_pdf_path}!"
+                run.guidelines_path
+            ), f"No guidelines file detected at '{run.guidelines_path}'!"
+            assert osp.exists(
+                run.latex_template_path
+            ), f"No template file detected at '{run.latex_template_path}'!"
+            assert osp.exists(
+                run.idea_file_path
+            ), f"No idea file detected at '{run.idea_file_path}'!"
+            assert osp.exists(
+                run.experimental_log_file_path
+            ), f"No experimental log file detected at '{run.experimental_log_file_path}'!"
 
-            final_pdf_path = osp.join(base_dir, "final_paper.pdf")
+            started = time.time()
+            _run_outline(run)
+            time_log["OutlineAgent"] = time.time() - started
+
+            if run.use_plotting:
+
+                def run_literature_agent():
+                    print("[DEBUG] Starting run_literature_agent")
+                    _run_literature(run)
+                    print("[DEBUG] Finished run_literature_agent")
+
+                def run_plotting_agent():
+                    print("[DEBUG] Starting run_plotting_agent")
+                    plot_results = _run_plotting(run)
+                    print("[DEBUG] Finished run_plotting_agent")
+                    return plot_results
+
+                started = time.time()
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    future_lit = executor.submit(run_literature_agent)
+                    future_plot = executor.submit(run_plotting_agent)
+
+                    future_lit.result()
+                    plot_results = future_plot.result()
+                time_log["Parallel_Lit_and_Plot"] = time.time() - started
+
+                _publish_figures(run, plot_results)
+            else:
+                _run_literature(run)
+            _publish_literature(run)
+
+            started = time.time()
+            _run_sections(run)
+            time_log["SectionWritingAgent"] = time.time() - started
+
+            started = time.time()
+            refined_pdf_path = _run_refinement(run)
+            time_log["ContentRefinementAgent"] = time.time() - started
+            time_log["Total_Time_Span"] = time.time() - time_log["Start_Time_Absolute"]
+
+            if run.use_plotting:
+                with open(osp.join(run.base_dir, "time_breakdown.json"), "w") as f:
+                    json.dump(time_log, f, indent=4)
+
+            assert osp.exists(
+                refined_pdf_path
+            ), f"Content Refinement Agent failed to produce final PDF at {refined_pdf_path}!"
+
             print(
-                f" >> Copying final PDF from  {content_refinment_agent_output_pdf_path} to {final_pdf_path}...\n"
+                f" >> Copying final PDF from  {refined_pdf_path} to {run.final_pdf_path}...\n"
             )
-            shutil.copy(content_refinment_agent_output_pdf_path, final_pdf_path)
-            print(" >> Final PDF saved to:\n", final_pdf_path)
+            shutil.copy(refined_pdf_path, run.final_pdf_path)
+            print(" >> Final PDF saved to:\n", run.final_pdf_path)
 
-            succeed = True
             return True
 
         except Exception:
             print(f"[Try {cur_try+1}/{max_n_tries}] EXCEPTION in perform_writeup:")
             print(traceback.format_exc())
-            cur_try += 1
-            if cur_try < max_n_tries:
+            if cur_try + 1 < max_n_tries:
                 print("Try again now...")
 
     print(f"Writeup failed after {max_n_tries}! Stop here.")
@@ -208,6 +320,12 @@ def process_paper_task(
     experimental_log_filename,
     writer_model_name,
     research_cutoff,
+    *,
+    reflection_model_name: str = "gemini-3.1-pro-preview",
+    use_plotting: bool = False,
+    plotting_model_name: str = "gemini-3.1-pro-preview",
+    image_model_name: str = "gemini-3-pro-image-preview",
+    plotting_max_critic_rounds: int = 3,
 ):
     """
     Worker function to process a single paper.
@@ -251,7 +369,12 @@ def process_paper_task(
                 idea_filename=idea_filename,
                 experimental_log_filename=experimental_log_filename,
                 writer_model_name=writer_model_name,
+                reflection_model_name=reflection_model_name,
                 research_cutoff=research_cutoff,
+                use_plotting=use_plotting,
+                plotting_model_name=plotting_model_name,
+                image_model_name=image_model_name,
+                plotting_max_critic_rounds=plotting_max_critic_rounds,
             )
 
             if success:
@@ -370,6 +493,12 @@ def run_batch_writeup(
     research_cutoff: str = "2024-11",
     n_papers=-1,
     max_workers=4,
+    *,
+    reflection_model_name: str = "gemini-3.1-pro-preview",
+    use_plotting: bool = False,
+    plotting_model_name: str = "gemini-3.1-pro-preview",
+    image_model_name: str = "gemini-3-pro-image-preview",
+    plotting_max_critic_rounds: int = 3,
 ):
     if output_dir == "":
         output_dir = create_log_folder(prefix=output_dir_prefix, date_str=date_str)
@@ -396,13 +525,18 @@ def run_batch_writeup(
         futures = {
             executor.submit(
                 process_paper_task,
-                paper,
-                output_dir,
-                latex_template_dir,
-                idea_filename,
-                experimental_log_filename,
-                writer_model_name,
-                research_cutoff,
+                paper=paper,
+                output_dir=output_dir,
+                latex_template_dir=latex_template_dir,
+                idea_filename=idea_filename,
+                experimental_log_filename=experimental_log_filename,
+                writer_model_name=writer_model_name,
+                research_cutoff=research_cutoff,
+                reflection_model_name=reflection_model_name,
+                use_plotting=use_plotting,
+                plotting_model_name=plotting_model_name,
+                image_model_name=image_model_name,
+                plotting_max_critic_rounds=plotting_max_critic_rounds,
             ): paper["paper_id"]
             for paper in papers_to_process
         }

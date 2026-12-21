@@ -138,38 +138,29 @@ def main():
             )
             print("=" * 80 + "\n")
 
+    from methods.paper_writer import write_single_paper
+
     if args.use_plotting:
-        from methods.paper_writer_with_plotting import write_single_paper
-
         print(f"🚀 Starting Paper Generation (WITH PLOTTING) in {base_dir}")
-        write_single_paper(
-            base_dir=base_dir,
-            latex_template_dir=args.latex_template_dir,
-            idea_filename=args.idea_filename,
-            experimental_log_filename=args.experimental_log_filename,
-            writer_model_name=args.writer_model_name,
-            reflection_model_name=args.reflection_model_name,
-            plotting_model_name=args.plotting_model_name,
-            image_model_name=args.image_model_name,
-            research_cutoff=args.research_cutoff,
-            plotting_max_critic_rounds=args.plotting_max_critic_rounds,
-        )
     else:
-        from methods.paper_writer import write_single_paper
-
         provided_figures_dir = os.path.join(args.raw_materials_dir, "figures")
         print(
             f"🚀 Starting Paper Generation (WITHOUT PLOTTING), with figures stored in {provided_figures_dir}"
         )
-        write_single_paper(
-            base_dir=base_dir,
-            latex_template_dir=args.latex_template_dir,
-            idea_filename=args.idea_filename,
-            experimental_log_filename=args.experimental_log_filename,
-            writer_model_name=args.writer_model_name,
-            reflection_model_name=args.reflection_model_name,
-            research_cutoff=args.research_cutoff,
-        )
+
+    write_single_paper(
+        base_dir=base_dir,
+        latex_template_dir=args.latex_template_dir,
+        idea_filename=args.idea_filename,
+        experimental_log_filename=args.experimental_log_filename,
+        writer_model_name=args.writer_model_name,
+        reflection_model_name=args.reflection_model_name,
+        research_cutoff=args.research_cutoff,
+        use_plotting=args.use_plotting,
+        plotting_model_name=args.plotting_model_name,
+        image_model_name=args.image_model_name,
+        plotting_max_critic_rounds=args.plotting_max_critic_rounds,
+    )
 
 
 if __name__ == "__main__":

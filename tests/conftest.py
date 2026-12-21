@@ -239,3 +239,171 @@ def _shrink(value):
 
 def _fingerprint(data):
     return {"len": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+import json
+import threading
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from methods import paper_writer
+
+
+@pytest.fixture
+def fake_agents(monkeypatch):
+    agents = SimpleNamespace(counts=Counter(), raise_on={})
+    lock = threading.Lock()
+
+    def record(name):
+        with lock:
+            agents.counts[name] += 1
+            call_number = agents.counts[name]
+        if agents.raise_on.get(name) == call_number:
+            raise RuntimeError(f"{name} failed on call {call_number}")
+
+    class OutlineAgent:
+        def __init__(self, model_name="gemini-3.1-pro-preview", cutoff_date="2024-10"):
+            pass
+
+        def run(
+            self,
+            idea_file,
+            experimental_log_file,
+            latex_template_file,
+            conference_guidelines_file,
+            output_filepath=None,
+        ):
+            record("OutlineAgent")
+            outline = {
+                "plotting_plan": [{"figure_id": "Figure 1", "title": "Accuracy"}]
+            }
+            Path(output_filepath).write_text(json.dumps(outline))
+            return outline
+
+    class HybridLiteratureAgent:
+        def __init__(
+            self,
+            idea_path,
+            experimental_log_path,
+            latex_template_path,
+            conference_guidelines_path,
+            output_dir,
+            model_name="gemini-3.1-pro-preview",
+            max_workers=5,
+        ):
+            self.output_dir = Path(output_dir)
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            self.template = Path(latex_template_path).read_text()
+
+        def run(self, outline_path, cutoff_date=None):
+            record("HybridLiteratureAgent")
+            outline = json.loads(Path(outline_path).read_text())
+            outline["related_work"] = ["fake2024"]
+            (self.output_dir / "outline_v1.json").write_text(json.dumps(outline))
+            (self.output_dir / "updated_template.tex").write_text(
+                self.template + "\\cite{fake2024}\n"
+            )
+            (self.output_dir / "references.bib").write_text("@article{fake2024}\n")
+            (self.output_dir / "citation_map.json").write_text(
+                json.dumps({"fake2024": {"title": "A fake paper"}})
+            )
+
+    class PlottingAgent:
+        def __init__(
+            self,
+            model_name="gemini-3.1-pro-preview",
+            image_model_name="gemini-3-pro-image-preview",
+            max_critic_rounds=3,
+        ):
+            pass
+
+        def run(self, outline_json_path, raw_materials_dir, output_filepath=None):
+            record("PlottingAgent")
+            plan = json.loads(Path(outline_json_path).read_text())["plotting_plan"]
+            figures_dir = Path(output_filepath).parent / "figures"
+            figures_dir.mkdir(exist_ok=True)
+            results = []
+            for figure in plan:
+                figure_id = figure["figure_id"].replace(" ", "_").lower()
+                (figures_dir / f"{figure_id}.jpg").write_bytes(b"jpg")
+                results.append(
+                    {
+                        "figure_id": figure["figure_id"],
+                        "caption": figure["title"],
+                        "image_path": f"figures/{figure_id}.jpg",
+                    }
+                )
+            Path(output_filepath).write_text(json.dumps(results))
+            return results
+
+    class SectionWritingAgent:
+        def __init__(
+            self,
+            outline_path,
+            template_path,
+            idea_path,
+            experimental_log_path,
+            citation_map_path,
+            figures_info_path,
+            guidelines_path,
+            model_name="gemini-3.1-pro-preview",
+        ):
+            self.template_path = Path(template_path)
+
+        def run(self, output_path):
+            record("SectionWritingAgent")
+            draft = self.template_path.read_text() + "Sections.\n"
+            Path(output_path).write_text(draft)
+            return draft
+
+    class ContentRefinementAgent:
+        def __init__(
+            self,
+            experimental_log_path,
+            citation_map_path,
+            guidelines_path,
+            model_name="gemini-3.1-pro-preview",
+            max_reflections=3,
+            work_dir="./paper_workspace",
+        ):
+            self.work_dir = Path(work_dir)
+
+        def run(self, texfile_path):
+            record("ContentRefinementAgent")
+            pdf_path = self.work_dir / "final_refined_paper.pdf"
+            pdf_path.write_bytes(b"%PDF-1.4")
+            return str(pdf_path)
+
+    for fake in (
+        OutlineAgent,
+        HybridLiteratureAgent,
+        PlottingAgent,
+        SectionWritingAgent,
+        ContentRefinementAgent,
+    ):
+        monkeypatch.setattr(paper_writer, fake.__name__, fake)
+    return agents
+
+
+@pytest.fixture
+def paper_dirs(tmp_path):
+    template_dir = tmp_path / "template"
+    template_dir.mkdir()
+    (template_dir / "template.tex").write_text("\\documentclass{article}\n")
+    (template_dir / "guidelines.md").write_text("Eight pages.\n")
+    (template_dir / "references.bib").write_text("@article{template2024}\n")
+    (template_dir / "conference.sty").write_text("% style\n")
+
+    run_dir = tmp_path / "run"
+    raw_materials = run_dir / "raw_materials"
+    (raw_materials / "figures").mkdir(parents=True)
+    (raw_materials / "idea_dense.md").write_text("An idea.\n")
+    (raw_materials / "experimental_log.md").write_text("Accuracy is 91%.\n")
+    (raw_materials / "figures" / "user_plot.png").write_bytes(b"png")
+    (raw_materials / "figures" / "info.json").write_text(
+        json.dumps([{"name": "user_plot.png", "caption": "A user plot"}])
+    )
+    return run_dir, template_dir

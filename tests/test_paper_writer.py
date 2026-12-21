@@ -1,0 +1,146 @@
+import pytest
+
+from methods import paper_writer, paper_writer_with_plotting
+
+
+@pytest.mark.parametrize("use_plotting", [False, True])
+def test_clean_run_publishes_the_final_paper(fake_agents, paper_dirs, use_plotting):
+    run_dir, template_dir = paper_dirs
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=use_plotting
+    )
+
+    literature_output = run_dir / "literature_agent_output"
+    assert (run_dir / "final_paper.pdf").read_bytes() == b"%PDF-1.4"
+    assert (run_dir / "outline.json").read_bytes() == (
+        literature_output / "outline_v1.json"
+    ).read_bytes()
+    assert (run_dir / "latex_writeup" / "template.tex").read_bytes() == (
+        literature_output / "updated_template.tex"
+    ).read_bytes()
+    assert (run_dir / "time_breakdown.json").exists() == use_plotting
+
+
+@pytest.mark.parametrize("use_plotting", [False, True])
+def test_refinement_failure_restarts_the_whole_pipeline(
+    fake_agents, paper_dirs, use_plotting
+):
+    run_dir, template_dir = paper_dirs
+    fake_agents.raise_on["ContentRefinementAgent"] = 1
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=use_plotting
+    )
+
+    assert fake_agents.counts["OutlineAgent"] == 2
+    assert fake_agents.counts["HybridLiteratureAgent"] == 2
+    assert fake_agents.counts["ContentRefinementAgent"] == 2
+
+
+def test_plotting_shim_keeps_the_old_positional_order(monkeypatch):
+    forwarded = {}
+    monkeypatch.setattr(
+        paper_writer, "write_single_paper", lambda **kwargs: forwarded.update(kwargs)
+    )
+
+    paper_writer_with_plotting.write_single_paper(
+        "run",
+        "template",
+        "idea.md",
+        "log.md",
+        "writer",
+        "reflection",
+        "plotter",
+        "imager",
+        "2024-05",
+        1,
+    )
+
+    assert forwarded == {
+        "base_dir": "run",
+        "latex_template_dir": "template",
+        "idea_filename": "idea.md",
+        "experimental_log_filename": "log.md",
+        "writer_model_name": "writer",
+        "reflection_model_name": "reflection",
+        "research_cutoff": "2024-05",
+        "use_plotting": True,
+        "plotting_model_name": "plotter",
+        "image_model_name": "imager",
+        "plotting_max_critic_rounds": 1,
+    }
+
+
+def test_plotting_shim_batch_functions_keep_the_old_positional_order(monkeypatch):
+    forwarded = {}
+    for name in ("process_paper_task", "run_batch_writeup"):
+        monkeypatch.setattr(
+            paper_writer,
+            name,
+            lambda name=name, **kwargs: forwarded.update({name: kwargs}),
+        )
+
+    paper_writer_with_plotting.process_paper_task(
+        {"paper_id": "p"},
+        "out",
+        "template",
+        "idea.md",
+        "log.md",
+        "writer",
+        "plotter",
+        "imager",
+        1,
+        "2024-05",
+    )
+    paper_writer_with_plotting.run_batch_writeup(
+        "template",
+        False,
+        "",
+        "papers.json",
+        "out",
+        "prefix",
+        "date",
+        "idea.md",
+        "log.md",
+        "writer",
+        "plotter",
+        "imager",
+        1,
+        "2024-05",
+        2,
+        1,
+    )
+
+    plotting = {
+        "use_plotting": True,
+        "plotting_model_name": "plotter",
+        "image_model_name": "imager",
+        "plotting_max_critic_rounds": 1,
+    }
+    assert forwarded["process_paper_task"] == {
+        "paper": {"paper_id": "p"},
+        "output_dir": "out",
+        "latex_template_dir": "template",
+        "idea_filename": "idea.md",
+        "experimental_log_filename": "log.md",
+        "writer_model_name": "writer",
+        "research_cutoff": "2024-05",
+        **plotting,
+    }
+    assert forwarded["run_batch_writeup"] == {
+        "latex_template_dir": "template",
+        "process_root_folder": False,
+        "root_input_folder": "",
+        "paper_info_path": "papers.json",
+        "output_dir": "out",
+        "output_dir_prefix": "prefix",
+        "date_str": "date",
+        "idea_filename": "idea.md",
+        "experimental_log_filename": "log.md",
+        "writer_model_name": "writer",
+        "research_cutoff": "2024-05",
+        "n_papers": 2,
+        "max_workers": 1,
+        **plotting,
+    }
