@@ -123,10 +123,6 @@ def test_a_failed_formatting_review_is_not_read_as_no_issues(
     assert agent.outcome.details["reviews_failed"] == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a malformed formatting review crashes run() or reads as no issues",
-)
 @pytest.mark.parametrize(
     "formatting_review",
     [[{"detected_issue": "Figure 1 is too wide."}], {"Overall": 5}],
@@ -148,9 +144,6 @@ def test_a_malformed_formatting_review_is_a_failed_review(
     assert agent.outcome.degraded[0].startswith("formatting review failed")
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a round without LaTeX stops without a degraded reason"
-)
 def test_a_round_without_latex_is_recorded_as_degraded(tmp_path, monkeypatch):
     agent = run_refinement(
         tmp_path,
@@ -164,9 +157,6 @@ def test_a_round_without_latex_is_recorded_as_degraded(tmp_path, monkeypatch):
     )
 
 
-@pytest.mark.xfail(
-    strict=True, reason="the content worklog is written only when a round adds an entry"
-)
 def test_a_failed_baseline_review_still_writes_an_empty_content_worklog(
     tmp_path, monkeypatch
 ):

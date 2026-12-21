@@ -181,14 +181,20 @@ Respond in JSON format with the following structure:
                 [prompt, *map(llm.Image.from_path, image_paths)],
                 parse=llm.parse_json,
             )
-
-            return formatting_review
         except llm.ConfigError:
             raise
         except Exception as e:
             print(f" >> [VLM] Error generating formatting review: {e}")
             traceback.print_exc()
             raise ReviewFailed(describe(e)) from e
+
+        if not isinstance(formatting_review, dict) or not (
+            {"figure_and_tables", "other_issues"} & formatting_review.keys()
+        ):
+            raise ReviewFailed(
+                f"the formatting review has neither figure_and_tables nor other_issues: {formatting_review!r:.200}"
+            )
+        return formatting_review
 
     def _extract_scores(self, review: dict) -> dict:
         """Extracts numerical scores from the review dictionary for comparison."""
@@ -324,7 +330,9 @@ INSTRUCTION:
 
                 new_tex = parsed["latex"]
                 if not new_tex:
-                    print(" >> Error: No LaTeX generated.")
+                    self._degrade(
+                        f"refinement round {i+1} stopped: the reply had no LaTeX"
+                    )
                     break
 
                 with open(
@@ -480,6 +488,9 @@ INSTRUCTION:
                 break
 
         # End of Loop
+
+        with open(worklog_save_path, "w", encoding="utf-8") as f:
+            json.dump(self.worklogs, f, indent=4)
 
         # Save format v0 (baseline for formatting)
         format_v0_tex_path = os.path.join(self.work_dir, "format_candidate_v0.tex")

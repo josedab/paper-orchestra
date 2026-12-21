@@ -146,6 +146,7 @@ def test_literature_synthesize(gemini_wire, golden, paper, tmp_path):
 
 
 def test_refinement_format_review(gemini_wire, golden, paper, tmp_path, monkeypatch):
+    gemini_wire.reply_text = json.dumps({"figure_and_tables": {}, "other_issues": []})
     grids = [tmp_path / "grid_1.png", tmp_path / "grid_2.png"]
     for grid, data in zip(grids, GRID_PAGES):
         grid.write_bytes(data)
