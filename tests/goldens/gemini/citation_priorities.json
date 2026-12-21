@@ -1,0 +1,23 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "You are an expert academic reviewer. Read the following paper text and analyze i",
+              "len": 1046,
+              "sha256": "becea9386a2d7a1a4115e17821d4b5c678955190815766f4a8bdc4eed2070355"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.0
+    },
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]

@@ -1,0 +1,44 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\nHere are the input materials for the paper.\n\n--- INPUT: outline.json (Structure",
+              "len": 2093,
+              "sha256": "2240b9e8f8ef431ad7911a75d600b9986d683000eae3790c0d72c34790f09dc1"
+            }
+          },
+          {
+            "inlineData": {
+              "data": {
+                "len": 75,
+                "sha256": "1fe6f2487bbbdf0e5960c59500278c5941114e204e0394181d946a553a26d3da"
+              },
+              "mime_type": "image/png"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.7
+    },
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview",
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": {
+            "head": "Role: Senior AI Researcher.\nTask: Complete a research paper by writing the missi",
+            "len": 5858,
+            "sha256": "18201151a8211f1c6809759d1389e9c6687cb7a03a33a17d79001fe9ceba141f"
+          }
+        }
+      ],
+      "role": "user"
+    }
+  }
+]

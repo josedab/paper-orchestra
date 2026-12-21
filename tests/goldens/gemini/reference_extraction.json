@@ -1,0 +1,21 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\nYou are a specialized academic data extraction engine. Your task is to extract ",
+              "len": 1844,
+              "sha256": "6c94477aafd86ef3622dd6c5325835af449a49542ebbf1c2069724a1b0e3ac66"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {},
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]

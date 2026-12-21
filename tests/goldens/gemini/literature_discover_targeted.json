@@ -1,0 +1,28 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\n            Identify the SPECIFIC academic paper described by this hint: \"param",
+              "len": 1301,
+              "sha256": "53dcc6bf7256a23982dc577ac48bc76a3f97afd4d4c379cc4988b7ec3880adff"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.1
+    },
+    "method": "generateContent",
+    "model": "gemini-3-flash-preview",
+    "tools": [
+      {
+        "googleSearch": {}
+      }
+    ]
+  }
+]

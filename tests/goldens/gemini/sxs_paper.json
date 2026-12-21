@@ -1,0 +1,55 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": "Paper 1:"
+          },
+          {
+            "inlineData": {
+              "data": {
+                "len": 210,
+                "sha256": "0dbe89b7ed2c4f0ff8b0271b6ae289c1f90c37d8b6ff0c7c0855300eee466235"
+              },
+              "mime_type": "application/pdf"
+            }
+          },
+          {
+            "text": "\n\nPaper 2:"
+          },
+          {
+            "inlineData": {
+              "data": {
+                "len": 210,
+                "sha256": "d3f07b79f957d5599255c078f8a28b50bf04f8262964e070a123b0fd6fd94353"
+              },
+              "mime_type": "application/pdf"
+            }
+          },
+          {
+            "text": "\n\nTask: Compare the overall scientific contribution, technical depth, formatting, presentation, and writing quality of these two papers side by side."
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.0
+    },
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview",
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": {
+            "head": "You are an expert AI researcher and reviewer for top-tier machine learning confe",
+            "len": 2329,
+            "sha256": "60942b7883e48bab71449597cce03321c35ccffb83ef573b1aaa87e7fc4204c2"
+          }
+        }
+      ],
+      "role": "user"
+    }
+  }
+]

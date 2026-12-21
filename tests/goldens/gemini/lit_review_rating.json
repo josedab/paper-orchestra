@@ -1,0 +1,40 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "inlineData": {
+              "data": {
+                "len": 210,
+                "sha256": "0dbe89b7ed2c4f0ff8b0271b6ae289c1f90c37d8b6ff0c7c0855300eee466235"
+              },
+              "mime_type": "application/pdf"
+            }
+          },
+          {
+            "text": "Rate this paper."
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.0
+    },
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview",
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": {
+            "head": "You are an expert, skeptical academic reviewer agent. Your task is to rigorously",
+            "len": 6940,
+            "sha256": "5e22f2398ae4a04b22b2ac5a318db3b4246178e0ab140acddf394261bfdc5122"
+          }
+        }
+      ],
+      "role": "user"
+    }
+  }
+]

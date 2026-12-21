@@ -1,0 +1,33 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "You are a senior AI researcher drafting a paper for a top-tier conference (e.g.,",
+              "len": 12417,
+              "sha256": "18f73412e07c9680f97b3a3d7f543760cbc9f0c68fc98492e3d05dae876e06a9"
+            }
+          },
+          {
+            "text": "'idea.md':\n# Sparse adapters\nTrain a sparse adapter per task and keep the backbone frozen.\n"
+          },
+          {
+            "text": "'experimental_log.md':\n| method | accuracy |\n| base | 0.71 |\n| ours | 0.78 |\n"
+          },
+          {
+            "text": "'template.tex':\n\\documentclass{article}\n\\begin{document}\n\\section{Introduction}\n\\section{Method}\n\\end{document}\n"
+          },
+          {
+            "text": "Eight pages, two columns, anonymous submission.\n"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {},
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]

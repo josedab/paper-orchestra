@@ -1,0 +1,38 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\n## ROLE\nYou are a Lead Visual Designer for top-tier AI conferences (e.g., NeurI",
+              "len": 3454,
+              "sha256": "995b025a2322b495cc04cbeffe06686c663584179cd77c24d0c49be7a93e2fc6"
+            }
+          },
+          {
+            "text": "Target Plot for Critique:"
+          },
+          {
+            "text": {
+              "head": "\n[SYSTEM NOTICE] The plot image could not be generated based on the current desc",
+              "len": 224,
+              "sha256": "2080023425702689eaca0ae01d97c3563a6854a243e1c92410ff9e50f3511e26"
+            }
+          },
+          {
+            "text": {
+              "head": "\nDetailed Description: A bar chart with two bars: base at 0.71 and ours at 0.78.",
+              "len": 239,
+              "sha256": "307328aa5ae3d7de477a3866bd83889700756bb6301353fb591b673415249730"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {},
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]
