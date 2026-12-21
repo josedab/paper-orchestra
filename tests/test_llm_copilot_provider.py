@@ -429,7 +429,7 @@ def test_concurrent_callers_share_one_start_and_cap_turns_in_flight(make_provide
         ({"statusCode": 429, "retryAfterSeconds": 7}, False, 7),
         ({"statusCode": 503}, False, None),
         ({"statusCode": 401}, True, None),
-        ({"retryAfterSeconds": 12}, False, 12),
+        ({"retryAfterSeconds": 12}, None, 12),
     ],
     ids=["429", "503", "401", "retry-after-without-status"],
 )
@@ -797,6 +797,31 @@ def test_a_long_retry_after_without_a_status_code_stops_the_call(
     fake = FakeCopilot([copilot_model("fake-model")])
     fake.replies = [
         JsonRpcError(-32603, "Too many requests", {"retryAfterSeconds": 301})
+    ]
+    provider = make_provider(fake)
+    sleeps = []
+    monkeypatch.setitem(_core._instances, "copilot", provider)
+    monkeypatch.setattr(_core, "_sleep", sleeps.append)
+
+    with pytest.raises(llm.CallFailed) as caught:
+        llm.generate("copilot:fake-model", "Hello.")
+
+    assert (caught.value.attempts, caught.value.permanent) == (1, True)
+    assert sleeps == []
+    assert len(fake.sends) == 1
+
+
+@pytest.mark.parametrize("retry_after", [None, 0, 2])
+def test_a_retry_after_does_not_make_a_token_limit_error_retryable(
+    monkeypatch, make_provider, retry_after
+):
+    data = None if retry_after is None else {"retryAfterSeconds": retry_after}
+    fake = FakeCopilot([copilot_model("fake-model")])
+    fake.replies = [
+        JsonRpcError(
+            -32603, "Prompt exceeds the maximum number of tokens allowed.", data
+        )
+        for _ in range(5)
     ]
     provider = make_provider(fake)
     sleeps = []
