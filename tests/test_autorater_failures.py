@@ -339,9 +339,6 @@ def write_pdfs(root, *paths):
         (root / path).write_bytes(f"%PDF {path}".encode())
 
 
-@pytest.mark.xfail(
-    strict=True, reason="lit review stats average an unscored entry as 0"
-)
 def test_lit_review_stats_leave_an_unscored_entry_out_of_the_average(tmp_path):
     ratings = tmp_path / "ratings.json"
     ratings.write_text(
@@ -356,9 +353,6 @@ def test_lit_review_stats_leave_an_unscored_entry_out_of_the_average(tmp_path):
     assert (summary["overall_score"], summary.get("failed_evaluations")) == (90.0, 1)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a lit review batch drops a failed rating silently"
-)
 def test_a_lit_review_batch_records_a_failed_rating_and_retries_it(model, tmp_path):
     write_pdfs(tmp_path, "good.pdf", "bad.pdf")
     papers = {name: str(tmp_path / f"{name}.pdf") for name in ("good", "bad")}
@@ -389,9 +383,6 @@ def test_a_lit_review_batch_records_a_failed_rating_and_retries_it(model, tmp_pa
     assert (summary["overall_score"], summary["failed_evaluations"]) == (75.0, 0)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a citation F1 batch drops a failed evaluation silently"
-)
 def test_a_citation_f1_batch_records_a_failed_evaluation_and_retries_it(
     scholar, citation_steps, monkeypatch, tmp_path
 ):

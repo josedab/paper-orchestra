@@ -19,7 +19,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Annotated
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from utils import llm
 from autoraters.prompts.lit_review_quality_prompts import (
@@ -49,6 +49,7 @@ class PaperReview(BaseModel):
 
 
 Score = Annotated[float, Field(ge=0, le=100, strict=True)]
+SCORE = TypeAdapter(Score)
 
 
 class AxisScore(BaseModel):
@@ -82,6 +83,17 @@ def _parse_review(text: str) -> dict | None:
     except ValidationError:
         return None
     return review
+
+
+def _overall_score(rating) -> float | None:
+    if not isinstance(rating, dict):
+        return None
+    try:
+        return SCORE.validate_python(
+            rating.get("overall_score", rating.get("overall_quality_score"))
+        )
+    except ValidationError:
+        return None
 
 
 def rate_single_paper(
@@ -139,12 +151,12 @@ def _process_and_save_single_paper(
     Helper function to run inside the thread.
     It rates the paper and immediately saves it to disk using a lock.
     """
-    lit_rating = rate_single_paper(
-        paper_path, avg_citation_count=avg_citation_count, model_name=model_name
-    )
-
-    if not lit_rating:
-        return paper_id, False
+    try:
+        lit_rating = rate_single_paper(
+            paper_path, avg_citation_count=avg_citation_count, model_name=model_name
+        ) or {"failed": "No valid rating."}
+    except llm.CallFailed as error:
+        lit_rating = {"failed": str(error)}
 
     lit_rating["pdf_path"] = paper_path
 
@@ -154,7 +166,7 @@ def _process_and_save_single_paper(
         with open(output_json_path, "w") as f:
             json.dump(current_ratings_dict, f, indent=4)
 
-    return paper_id, True
+    return paper_id, "failed" not in lit_rating
 
 
 def perform_batch_rating(
@@ -181,7 +193,7 @@ def perform_batch_rating(
 
     papers_to_process = {}
     for paper_id, paper_path in paper_path_dict.items():
-        if paper_id in all_lit_ratings:
+        if _overall_score(all_lit_ratings.get(paper_id)) is not None:
             continue
         papers_to_process[paper_id] = paper_path
 
@@ -293,6 +305,7 @@ def print_literature_review_stats(file_path):
         return
 
     total_papers = 0
+    failed_evaluations = 0
     total_overall_score_sum = 0
     axis_data = {}
 
@@ -300,10 +313,13 @@ def print_literature_review_stats(file_path):
         if paper_id == "overall_metrics":
             continue
 
+        overall_score = _overall_score(paper_content)
+        if overall_score is None:
+            failed_evaluations += 1
+            continue
+
         total_papers += 1
-        total_overall_score_sum += paper_content.get(
-            "overall_score", paper_content.get("overall_quality_score", 0)
-        )
+        total_overall_score_sum += overall_score
 
         axis_scores_dict = paper_content.get("axis_scores", {})
 
@@ -326,17 +342,21 @@ def print_literature_review_stats(file_path):
                     axis_data[axis_name].append(score)
 
     if total_papers == 0:
-        print("No papers found in the JSON file.")
+        print(f"No scored papers found. Failed evaluations: {failed_evaluations}.")
         return
 
     print("=" * 60)
     print(f"LITERATURE REVIEW EVALUATION STATS")
-    print(f"Total Papers Processed: {total_papers}")
+    print(f"Papers Scored: {total_papers}")
+    print(f"Failed Evaluations (not averaged): {failed_evaluations}")
     print("=" * 60)
     print(f"{'Metric / Axis':<45} | {'Avg Score'}")
     print("-" * 60)
 
-    overall_metrics = {}
+    overall_metrics = {
+        "scored_papers": total_papers,
+        "failed_evaluations": failed_evaluations,
+    }
 
     avg_overall = total_overall_score_sum / total_papers
     print(f"{'Overall Score':<45} | {avg_overall:.2f}")

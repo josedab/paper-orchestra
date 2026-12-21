@@ -675,7 +675,7 @@ def review_citation_f1_batch(
     def process_review_paper(paper_id: str):
         try:
             with results_lock:
-                if paper_id in all_results:
+                if "metrics" in all_results.get(paper_id, {}):
                     print(f"Skipping already processed paper '{paper_id}'.")
                     return
 
@@ -738,6 +738,11 @@ def review_citation_f1_batch(
             raise
         except Exception as e:
             print(f"Error processing paper '{paper_id}': {e}")
+            with results_lock:
+                all_results[paper_id] = {
+                    "paper_id": paper_id,
+                    "failed": f"{type(e).__name__}: {e}",
+                }
             return
 
     print(f"Starting parallel review execution with {max_workers} thread workers...")
@@ -794,6 +799,7 @@ def analyze_citation_metrics(json_file_path: str):
     count_sums = {key: 0.0 for key in count_keys}
 
     valid_papers_count = 0
+    failed_evaluations = 0
 
     print(f"Loading data from {json_file_path}...")
 
@@ -803,6 +809,7 @@ def analyze_citation_metrics(json_file_path: str):
 
         metrics = data.get("metrics")
         if not metrics:
+            failed_evaluations += 1
             continue
 
         valid_papers_count += 1
@@ -815,16 +822,22 @@ def analyze_citation_metrics(json_file_path: str):
             count_sums[key] += counts_dict.get(key, 0)
 
     if valid_papers_count == 0:
-        print("No papers found with metrics.")
+        print(
+            f"No papers found with metrics. Failed evaluations: {failed_evaluations}."
+        )
         return
 
     print(f"\nAggregated Results over {valid_papers_count} papers:")
+    print(f"Failed evaluations (not averaged): {failed_evaluations}")
     print("=" * 60)
 
     print(f"{'Metric':<30} | {'Average':<10}")
     print("-" * 60)
 
-    overall_metrics = {}
+    overall_metrics = {
+        "scored_papers": valid_papers_count,
+        "failed_evaluations": failed_evaluations,
+    }
 
     for key in score_keys:
         avg = sums[key] / valid_papers_count
