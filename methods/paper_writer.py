@@ -165,7 +165,25 @@ def _run_outline(run: _PaperRun):
         conference_guidelines_file=run.guidelines_source_path,
         output_filepath=run.outline_v0_path,
     )
+    _check_outline(run.outline_v0_path)
     shutil.copy(run.outline_v0_path, run.outline_file_path)
+
+
+def _check_outline(path: str):
+    with open(path) as f:
+        outline = json.load(f)
+    if not (
+        isinstance(outline, dict)
+        and isinstance(outline.get("intro_related_work_plan", {}), dict)
+        and all(
+            isinstance(plan, list) and all(isinstance(item, dict) for item in plan)
+            for plan in (
+                outline.get("section_plan", []),
+                outline.get("plotting_plan", []),
+            )
+        )
+    ):
+        raise ValueError(f"{path} does not hold an outline object with object plans")
 
 
 def _run_literature(run: _PaperRun):
@@ -398,6 +416,12 @@ def write_single_paper(
             started = time.time()
             if journal.run(stages["outline"], lambda: _run_outline(run)):
                 time_log["OutlineAgent"] = time.time() - started
+            else:
+                try:
+                    _check_outline(run.outline_v0_path)
+                except ValueError:
+                    os.remove(run.outline_v0_path)
+                    raise
 
             if run.use_plotting:
 

@@ -93,6 +93,30 @@ def test_changed_idea_reruns_every_stage(fake_agents, paper_dirs, use_plotting):
     assert fake_agents.counts == first_run + first_run
 
 
+def test_invalid_outline_is_written_again(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    fake_agents.invalid_outline_on = 1
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert fake_agents.counts["OutlineAgent"] == 2
+    assert fake_agents.counts["HybridLiteratureAgent"] == 1
+
+
+def test_resume_writes_again_an_invalid_outline_an_earlier_run_kept(
+    fake_agents, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    fake_agents.invalid_outline_on = 1
+    with monkeypatch.context() as patch:
+        patch.setattr(paper_writer, "_check_outline", lambda path: None)
+        assert not paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    assert fake_agents.counts["OutlineAgent"] == 2
+
+
 def test_fresh_run_ignores_a_complete_journal(fake_agents, paper_dirs):
     run_dir, template_dir = paper_dirs
     assert paper_writer.write_single_paper(str(run_dir), str(template_dir))

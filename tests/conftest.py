@@ -264,6 +264,7 @@ def fake_agents(monkeypatch):
         kill_on={},
         broken_draft_on=None,
         no_toolchain_on=None,
+        invalid_outline_on=None,
         plotting_plan=[{"figure_id": "Figure 1", "title": "Accuracy"}],
         SimulatedKill=SimulatedKill,
     )
@@ -291,8 +292,10 @@ def fake_agents(monkeypatch):
             conference_guidelines_file,
             output_filepath=None,
         ):
-            record("OutlineAgent")
+            call_number = record("OutlineAgent")
             outline = {"plotting_plan": agents.plotting_plan}
+            if call_number == agents.invalid_outline_on:
+                outline = []
             Path(output_filepath).write_text(json.dumps(outline))
             return outline
 
