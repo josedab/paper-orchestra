@@ -151,9 +151,7 @@ class SectionWritingAgent:
                     ):
                         name += ".png"
                     img_path = os.path.join(figures_dir, name)
-                    if os.path.exists(img_path) and not name.endswith(
-                        ".pdf"
-                    ):  # We can only pass raster images, not PDFs, to Vertex Vision
+                    if os.path.exists(img_path) and not name.endswith(".pdf"):
                         image_paths.append(img_path)
 
         user_prompt = f"""
