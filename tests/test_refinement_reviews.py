@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from autoraters import agent_review
 from methods.agents import content_refinement_agent
 from methods.agents.content_refinement_agent import ContentRefinementAgent
 from utils import llm
@@ -31,6 +32,8 @@ def run_refinement(tmp_path, monkeypatch, reviews, failures={}, replies={}):
         outcome = next(reviews)
         if isinstance(outcome, Exception):
             raise outcome
+        if callable(outcome):
+            return outcome(text, model_name)
         return outcome
 
     def generate(model, parts, **kwargs):
@@ -90,6 +93,86 @@ def test_a_failed_review_never_accepts_a_revision(
         "revisions_attempted": len(outcomes),
         "revisions_accepted": 0,
     }
+
+
+def ensemble(*replies):
+    def review(text, model_name):
+        queue = iter(replies)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(llm, "generate", lambda model, parts, **kwargs: next(queue))
+            return agent_review.perform_review_agentreview(text, model_name)
+
+    return review
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="the ensemble truncates and coerces invalid scores into verdicts",
+)
+@pytest.mark.parametrize(
+    "baseline, candidate",
+    [(5, 10.9), (1, True)],
+    ids=["candidate_above_the_scale", "boolean_candidate"],
+)
+def test_an_invalid_ensemble_score_never_accepts_a_revision(
+    tmp_path, monkeypatch, baseline, candidate
+):
+    agent = run_refinement(
+        tmp_path,
+        monkeypatch,
+        [
+            ensemble(*[{"Overall": baseline, "Soundness": 3}] * 4),
+            ensemble(*[{"Overall": candidate, "Soundness": 3}] * 4),
+        ],
+    )
+
+    assert [entry["outcome"] for entry in agent.worklogs.values()] == [
+        "REJECTED_NO_VERDICT"
+    ]
+    assert agent.current_tex == DRAFT
+    assert agent.outcome.details["reviews_failed"] == 1
+
+
+@pytest.mark.xfail(
+    strict=True, reason="the ensemble truncates and coerces invalid scores"
+)
+def test_the_ensemble_averages_only_valid_ratings(monkeypatch):
+    replies = iter(
+        [
+            {"Overall": True, "Soundness": 2, "Clarity": 10.9},
+            {"Overall": 10.9, "Soundness": "4", "Clarity": True},
+            {"Overall": 4, "Soundness": 11, "Clarity": 11},
+            {"Overall": 9, "Soundness": 1, "Clarity": 3, "Quality": True},
+        ]
+    )
+    monkeypatch.setattr(llm, "generate", lambda model, parts, **kwargs: next(replies))
+
+    review = agent_review.perform_review_agentreview("paper text", "gemini:fake")
+
+    assert review == {"Overall": 4, "Soundness": 3, "Clarity": 3}
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a missing or invalid sub-axis reads as a gain or a drop"
+)
+@pytest.mark.parametrize(
+    "candidate, outcome",
+    [
+        ({"Overall": 5, "Soundness": 2, "Clarity": 9}, "REJECTED_DEGRADATION"),
+        ({"Overall": 5, "Soundness": 4}, "ACCEPTED_NEUTRAL_IMPROVEMENT"),
+    ],
+    ids=["invalid_sub_axis", "missing_sub_axis"],
+)
+def test_a_tie_compares_only_sub_axes_valid_in_both_reviews(
+    tmp_path, monkeypatch, candidate, outcome
+):
+    agent = run_refinement(
+        tmp_path,
+        monkeypatch,
+        [{"Overall": 5, "Soundness": 3, "Clarity": 2}, candidate],
+    )
+
+    assert [entry["outcome"] for entry in agent.worklogs.values()] == [outcome]
 
 
 @pytest.mark.parametrize(
