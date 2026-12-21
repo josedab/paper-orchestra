@@ -98,14 +98,53 @@ def test_without_pages_each_pdf_becomes_its_text(make_pdf):
     assert shape(adapted) == ["text", "Versus", "text"]
 
 
-@pytest.mark.parametrize("text", ["", "Too short."], ids=["no-text", "short-text"])
-def test_pdf_without_enough_text_still_sends_its_pages(make_pdf, text):
-    adapted = _pdf.adapt(REF, (make_pdf(2, text=text),), with_pages=True)
+def test_a_pdf_with_blank_text_sends_only_its_pages(make_pdf):
+    adapted = _pdf.adapt(REF, (make_pdf(2, text=""),), with_pages=True)
     assert shape(adapted) == [
         "PDF pages 1-2 of 2 follow as images.",
         "image",
         "image",
     ]
+
+
+def test_short_text_is_kept_when_pypdf_finds_no_more(make_pdf):
+    pytest.importorskip("pypdf")
+    adapted = _pdf.adapt(REF, (make_pdf(2, text="Too short."),), with_pages=True)
+    assert shape(adapted) == [
+        "text",
+        "PDF pages 1-2 of 2 follow as images.",
+        "image",
+        "image",
+    ]
+    assert "Too short." in adapted[0]
+
+
+def test_short_text_falls_back_to_pypdf(make_pdf, monkeypatch):
+    pytest.importorskip("pypdf")
+    import pymupdf
+
+    monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: "Too short.")
+    adapted = _pdf.adapt(REF, (make_pdf(1),), with_pages=False)
+    assert len(adapted) == 1
+    assert "PaperOrchestra turns research notes into papers." in adapted[0]
+
+
+def test_pypdf_reads_the_text_when_pymupdf_cannot_open_the_pdf(
+    make_pdf, monkeypatch, capsys
+):
+    pytest.importorskip("pypdf")
+    import pymupdf
+
+    pdf = make_pdf(1)
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("pymupdf cannot open this")
+
+    monkeypatch.setattr(pymupdf, "open", refuse)
+    adapted = _pdf.adapt(REF, (pdf,), with_pages=True)
+    assert len(adapted) == 1
+    assert "PaperOrchestra turns research notes into papers." in adapted[0]
+    assert "pymupdf cannot open this" in capsys.readouterr().out
 
 
 def test_pdf_without_text_for_a_model_without_pages_is_a_capability_error(make_pdf):
