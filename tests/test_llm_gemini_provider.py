@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+from pydantic import BaseModel
 
 genai = pytest.importorskip("google.genai")
 from google.genai import types
@@ -206,6 +207,16 @@ def test_request_maps_to_the_legacy_parts_and_config(
 
 def test_config_holds_only_the_fields_the_request_sets():
     assert _config(TextRequest(("x",))) == {}
+
+
+def test_config_constrains_the_reply_to_the_response_schema():
+    class Paper(BaseModel):
+        title: str
+
+    assert _config(TextRequest(("x",), response_schema=Paper)) == {
+        "response_mime_type": "application/json",
+        "response_json_schema": Paper.model_json_schema(),
+    }
 
 
 def test_generate_sends_the_legacy_request_through_the_core(provider, monkeypatch):

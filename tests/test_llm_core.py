@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
 from utils import llm
 from utils.llm import _core
@@ -311,6 +312,41 @@ def test_a_latex_reply_without_a_closed_fence_is_sent_again(monkeypatch, reply):
         == "\\section{Intro}"
     )
     assert len(provider.requests) == 2
+
+
+class Paper(BaseModel):
+    title: str
+    year: int
+
+
+def test_a_reply_that_does_not_match_the_model_is_sent_again(monkeypatch):
+    provider = fake_provider(
+        monkeypatch,
+        replies=['{"name": "LoRA"}', '```json\n{"title": "LoRA", "year": "2021"}\n```'],
+    )
+    assert llm.generate("gemini:m", "Find it.", parse=Paper) == Paper(
+        title="LoRA", year=2021
+    )
+    assert len(provider.requests) == 2
+
+
+def test_a_schema_goes_only_to_a_provider_that_can_constrain_the_reply(monkeypatch):
+    reply = '{"title": "LoRA", "year": 2021}'
+    gemini = fake_provider(
+        monkeypatch,
+        name="gemini",
+        ceiling={Capability.RESPONSE_SCHEMA, Capability.GROUNDED_SEARCH},
+        replies=[reply, reply],
+    )
+    copilot = fake_provider(monkeypatch, name="copilot", replies=[reply])
+    llm.generate("gemini:m", "Find it.", parse=Paper)
+    llm.generate("gemini:m", "Find it.", grounded_search=True, parse=Paper)
+    llm.generate("copilot:m", "Find it.", parse=Paper)
+    assert [request.response_schema for _, request in gemini.requests] == [
+        Paper,
+        None,
+    ]
+    assert [request.response_schema for _, request in copilot.requests] == [None]
 
 
 def test_retry_after_raises_the_delay_floor(monkeypatch, sleeps):
