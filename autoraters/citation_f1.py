@@ -181,18 +181,12 @@ class ReferenceF1V1Evaluator:
         prompt = PRIORITY_PROMPT.format(
             paper_text=paper_text, references_str=references_str
         )
-        try:
-            parsed_priorities = llm.generate(
-                self.model_name, [prompt], temperature=0.0, parse=llm.parse_json
-            )
-            if not parsed_priorities:
-                print("Warning: LLM returned empty or invalid priority JSON.")
-            return parsed_priorities
-        except llm.ConfigError:
-            raise
-        except Exception as e:
-            print(f"Error calling LLM for priorities: {e}")
-            return {}
+        parsed_priorities = llm.generate(
+            self.model_name, [prompt], temperature=0.0, parse=llm.parse_json
+        )
+        if not parsed_priorities:
+            print("Warning: LLM returned empty or invalid priority JSON.")
+        return parsed_priorities
 
     def process_text_to_data(
         self, raw_text: str, tag: str = "na", paper_text: str = None
@@ -394,8 +388,9 @@ def get_citation_f1_metrics(
             original_pdf, model_name=model_name
         )
         if gt_references_text is None:
-            print("Error: Could not extract text from GT PDF.")
-            gt_references_text = ""
+            raise RuntimeError(
+                f"Could not extract references from the ground-truth PDF {original_pdf}."
+            )
 
         print(f"Loading full paper text for LLM citation categorization...")
         paper_text = load_paper(
@@ -598,6 +593,8 @@ def generate_gt_citations_batch(
                     )
                 _save_progress()
 
+            except llm.ConfigError:
+                raise
             except Exception as e:
                 print(f"Error processing {paper_num}: {e}")
 
@@ -750,6 +747,8 @@ def review_citation_f1_batch(
                 with open(all_results_dump_path, "w") as f:
                     json.dump(all_results, f, indent=4)
 
+        except llm.ConfigError:
+            raise
         except Exception as e:
             print(f"Error processing paper '{paper_id}': {e}")
             return

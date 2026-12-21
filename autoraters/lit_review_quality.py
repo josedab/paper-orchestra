@@ -186,6 +186,8 @@ def perform_batch_rating(
                 pid, success = future.result()
                 if not success:
                     print(f"Failed to rate paper: {pid}")
+            except llm.ConfigError:
+                raise
             except Exception as exc:
                 print(f"Paper {paper_id} generated an exception: {exc}")
 

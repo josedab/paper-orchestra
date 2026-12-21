@@ -109,13 +109,7 @@ def test_reference_extraction_raises_a_config_error(failing_model, monkeypatch):
     "error",
     [
         llm.ConfigError("Missing GEMINI_API_KEY."),
-        pytest.param(
-            llm.CallFailed(MODEL, 5, False, "503"),
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="_get_citation_priorities turns a failed call into empty priorities",
-            ),
-        ),
+        llm.CallFailed(MODEL, 5, False, "503"),
     ],
     ids=["config_error", "call_failed"],
 )
@@ -139,9 +133,6 @@ def test_citation_f1_writes_no_ground_truth_cache_after_failed_priorities(
     assert not cache.exists()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="get_paper_references_from_pdf turns a failed call into None"
-)
 @pytest.mark.parametrize(
     "error",
     [llm.CallFailed(MODEL, 1, True, "400"), llm.CallFailed(MODEL, 5, False, "503")],
@@ -165,9 +156,6 @@ def test_citation_f1_writes_no_ground_truth_cache_after_a_failed_extraction(
     assert not cache.exists()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a ground truth without references is cached as empty"
-)
 def test_citation_f1_raises_when_the_ground_truth_pdf_yields_no_references(
     stubbed_citation_steps, monkeypatch, tmp_path
 ):
@@ -188,9 +176,6 @@ def test_citation_f1_raises_when_the_ground_truth_pdf_yields_no_references(
     assert not cache.exists()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="the batch handlers swallow a ConfigError per item"
-)
 @pytest.mark.parametrize("batch", BATCHES)
 def test_a_batch_stops_on_a_config_error(failing_model, monkeypatch, tmp_path, batch):
     failing_model.error = llm.ConfigError("Missing GEMINI_API_KEY.")
