@@ -300,19 +300,9 @@ def test_a_lit_review_reply_without_valid_scores_is_resent(model, pdf, bad_reply
         '{"winner": "paper_3"}',
         '{"winner": ""}',
         '{"winner": null}',
-        *(
-            pytest.param(
-                json.dumps({"winner": winner}),
-                marks=pytest.mark.xfail(
-                    strict=True, reason="any winner containing a token is accepted"
-                ),
-            )
-            for winner in (
-                "No verdict due to technical difficulties",
-                "paper_2 over paper_1",
-                "paper_10",
-            )
-        ),
+                json.dumps({"winner": "No verdict due to technical difficulties"}),
+        json.dumps({"winner": "paper_2 over paper_1"}),
+        json.dumps({"winner": "paper_10"}),
     ],
     ids=[
         "error",

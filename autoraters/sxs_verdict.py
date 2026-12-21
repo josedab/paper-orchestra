@@ -14,12 +14,12 @@
 
 from utils import llm
 
-WINNERS = ("paper_1", "paper 1", "paper_2", "paper 2", "tie")
+WINNERS = ("paper_1", "paper_2", "tie")
 
 
 def parse_verdict(text: str) -> dict | None:
     verdict = llm.parse_json(text)
     if not isinstance(verdict, dict) or not isinstance(verdict.get("winner"), str):
         return None
-    winner = verdict["winner"].lower()
-    return verdict if any(name in winner for name in WINNERS) else None
+    winner = verdict["winner"].strip().lower().replace(" ", "_")
+    return verdict if winner in WINNERS else None
