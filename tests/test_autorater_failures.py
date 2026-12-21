@@ -26,6 +26,8 @@ def scholar(monkeypatch):
     def get(url, headers=None, params=None, timeout=None):
         s2.requests += 1
         reply = repeat_last(s2.replies)
+        if isinstance(reply, dict):
+            return SimpleNamespace(status_code=200, headers={}, json=lambda: reply)
         status, retry_after = reply if isinstance(reply, tuple) else (reply, None)
         return SimpleNamespace(
             status_code=status,
@@ -109,6 +111,21 @@ def test_a_semantic_scholar_outage_fails_the_evaluation(
 
 
 @pytest.mark.xfail(
+    strict=True, reason="citation F1 reads a Scholar error object as a missing paper"
+)
+def test_a_semantic_scholar_error_object_fails_the_evaluation(
+    scholar, citation_steps, tmp_path
+):
+    scholar.replies = [(429, None), {"error": "Internal Server Error"}]
+
+    with pytest.raises(SemanticScholarError, match="unexpected response") as raised:
+        evaluate(tmp_path)
+
+    assert (raised.value.kind, raised.value.retries) == ("error", 1)
+    assert not (tmp_path / "ground_truth.json").exists()
+
+
+@pytest.mark.xfail(
     strict=True, reason="citation F1 retries a 429 every 2 s without a bound"
 )
 def test_a_429_storm_that_asks_for_minutes_stops_at_once(
@@ -123,9 +140,7 @@ def test_a_429_storm_that_asks_for_minutes_stops_at_once(
     assert not (tmp_path / "ground_truth.json").exists()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="citation F1 ignores Retry-After and sleeps 2 s"
-)
+@pytest.mark.xfail(strict=True, reason="citation F1 ignores Retry-After and sleeps 2 s")
 def test_429s_recover_after_the_wait_semantic_scholar_asks_for(
     scholar, citation_steps, tmp_path
 ):
