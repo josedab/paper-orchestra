@@ -321,6 +321,32 @@ def test_generate_image_sends_the_legacy_image_config(
         pytest.param(response_with(types.Candidate()), None, id="no_content"),
         pytest.param(types.GenerateContentResponse(), None, id="no_candidates"),
         pytest.param(object(), None, id="no_candidates_attribute"),
+        pytest.param(
+            response_with(
+                candidate(types.Part(inline_data=types.Blob(mime_type="image/png")))
+            ),
+            None,
+            id="inline_part_without_data",
+        ),
+        pytest.param(
+            response_with(
+                candidate(
+                    types.Part(inline_data=types.Blob(data=b"", mime_type="image/png"))
+                )
+            ),
+            None,
+            id="inline_part_with_empty_data",
+        ),
+        pytest.param(
+            response_with(
+                candidate(
+                    types.Part(inline_data=types.Blob(mime_type="image/png")),
+                    types.Part.from_bytes(data=PNG, mime_type="image/png"),
+                )
+            ),
+            llm.Image(PNG, "image/png"),
+            id="skips_an_inline_part_without_data",
+        ),
     ],
 )
 def test_generate_image_returns_the_first_inline_image_of_the_first_candidate(

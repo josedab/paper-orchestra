@@ -79,10 +79,9 @@ class GeminiProvider:
         if not candidates or not candidates[0].content:
             return None
         for part in candidates[0].content.parts or []:
-            if part.inline_data:
-                return Image(
-                    part.inline_data.data, part.inline_data.mime_type or "image/png"
-                )
+            data = getattr(part.inline_data, "data", None)
+            if isinstance(data, bytes) and data:
+                return Image(data, part.inline_data.mime_type or "image/png")
         return None
 
 
