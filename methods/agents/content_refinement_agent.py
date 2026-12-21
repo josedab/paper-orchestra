@@ -36,6 +36,53 @@ class ReviewFailed(RuntimeError):
     pass
 
 
+def _formatting_issue(entry) -> dict:
+    if isinstance(entry, str):
+        return {"detected_issue": entry}
+    if isinstance(entry, dict) and isinstance(entry.get("detected_issue"), str):
+        return entry
+    raise ReviewFailed(f"a formatting issue has no text: {entry!r:.200}")
+
+
+def _figure_name(entry: dict, position: int) -> str:
+    for key in ("figure", "name", "id"):
+        if isinstance(entry.get(key), str) and entry[key]:
+            return entry[key]
+    return str(position)
+
+
+def _normalized_formatting_review(review) -> dict:
+    if not isinstance(review, dict) or not (
+        {"figure_and_tables", "other_issues"} & review.keys()
+    ):
+        raise ReviewFailed(
+            f"the formatting review has neither figure_and_tables nor other_issues: {review!r:.200}"
+        )
+    normalized = dict(review)
+    if "figure_and_tables" in review:
+        figures = review["figure_and_tables"]
+        if isinstance(figures, dict):
+            figures = figures.items()
+        elif isinstance(figures, list) and all(isinstance(e, dict) for e in figures):
+            figures = [
+                (_figure_name(entry, position), entry)
+                for position, entry in enumerate(figures, 1)
+            ]
+        else:
+            raise ReviewFailed(f"figure_and_tables is not readable: {figures!r:.200}")
+        normalized["figure_and_tables"] = {
+            name: _formatting_issue(entry) for name, entry in figures
+        }
+    if "other_issues" in review:
+        other = review["other_issues"]
+        if isinstance(other, str):
+            other = [other]
+        if not isinstance(other, list):
+            raise ReviewFailed(f"other_issues is not readable: {other!r:.200}")
+        normalized["other_issues"] = [_formatting_issue(entry) for entry in other]
+    return normalized
+
+
 class ContentRefinementAgent:
     def __init__(
         self,
@@ -79,6 +126,7 @@ class ContentRefinementAgent:
         self.degradations = []
         self.reviews_failed = 0
         self.revisions_attempted = 0
+        self.revisions_uncompilable = 0
 
     def _read_file(self, path: str) -> str:
         with open(path, "r", encoding="utf-8") as f:
@@ -189,13 +237,7 @@ Respond in JSON format with the following structure:
             traceback.print_exc()
             raise ReviewFailed(describe(e)) from e
 
-        if not isinstance(formatting_review, dict) or not (
-            {"figure_and_tables", "other_issues"} & formatting_review.keys()
-        ):
-            raise ReviewFailed(
-                f"the formatting review has neither figure_and_tables nor other_issues: {formatting_review!r:.200}"
-            )
-        return formatting_review
+        return _normalized_formatting_review(formatting_review)
 
     def _extract_scores(self, review: dict) -> dict:
         """Extracts the valid numerical scores from the review for comparison."""
@@ -334,6 +376,8 @@ INSTRUCTION:
 
                 if not os.path.exists(cur_pdf_path):
                     print(" >> Compilation Failed. Retrying with previous version...")
+                    self.revisions_uncompilable += 1
+                    self._degrade(f"revision {i+1} did not compile")
                     continue
 
                 print(f" >> New PDF saved to {cur_pdf_path}")
@@ -509,31 +553,14 @@ INSTRUCTION:
                 )
                 break
 
-            has_issues = False
-
-            fig_tabs = formatting_review.get("figure_and_tables", {})
-            if isinstance(fig_tabs, dict):
-                for item, details in fig_tabs.items():
-                    if isinstance(details, dict):
-                        issue = details.get("detected_issue", "")
-                        if issue and issue.lower() != "none":
-                            has_issues = True
-                            break
-
-            if not has_issues:
-                other = formatting_review.get("other_issues", [])
-                if isinstance(other, list):
-                    for item in other:
-                        if isinstance(item, dict):
-                            issue = item.get("detected_issue", "")
-                            if issue and issue.lower() != "none":
-                                has_issues = True
-                                break
-                        elif isinstance(item, str) and item.lower() != "none":
-                            has_issues = True
-                            break
-                elif isinstance(other, str) and other.lower() != "none":
-                    has_issues = True
+            issues = [
+                *formatting_review.get("figure_and_tables", {}).values(),
+                *formatting_review.get("other_issues", []),
+            ]
+            has_issues = any(
+                issue["detected_issue"] and issue["detected_issue"].lower() != "none"
+                for issue in issues
+            )
 
             if not has_issues:
                 print(" >> No critical formatting issues found. Breaking loop.")
@@ -595,6 +622,7 @@ block.
                     print(
                         f" >> Formatting iteration {fmt_i+1} failed to compile. Skipping."
                     )
+                    self._degrade("formatting fix did not compile")
                     log_entry = {
                         "outcome": "REJECTED_COMPILE_FAILURE",
                         "formatting_feedback": formatting_review,
@@ -634,6 +662,7 @@ block.
             {
                 "reviews_failed": self.reviews_failed,
                 "revisions_attempted": self.revisions_attempted,
+                "revisions_uncompilable": self.revisions_uncompilable,
                 "revisions_accepted": sum(
                     entry["outcome"].startswith("ACCEPTED")
                     for entry in self.worklogs.values()

@@ -100,6 +100,7 @@ def test_a_failed_review_never_accepts_a_revision(
     assert agent.outcome.details == {
         "reviews_failed": 1,
         "revisions_attempted": len(outcomes),
+        "revisions_uncompilable": 0,
         "revisions_accepted": 0,
     }
 
@@ -210,18 +211,8 @@ def test_a_failed_formatting_review_is_not_read_as_no_issues(
     [
         [{"detected_issue": "Figure 1 is too wide."}],
         {"Overall": 5},
-        pytest.param(
-            {"other_issues": [{"detected_issue": True}]},
-            marks=pytest.mark.xfail(
-                strict=True, reason="a non-text issue raises out of run()"
-            ),
-        ),
-        pytest.param(
-            {"figure_and_tables": "Figure 1 is too wide."},
-            marks=pytest.mark.xfail(
-                strict=True, reason="an unreadable figure list reads as no issues"
-            ),
-        ),
+        {"other_issues": [{"detected_issue": True}]},
+        {"figure_and_tables": "Figure 1 is too wide."},
     ],
     ids=["list", "no_known_keys", "issue_that_is_not_text", "figures_as_text"],
 )
@@ -244,22 +235,8 @@ def test_a_malformed_formatting_review_is_a_failed_review(
 @pytest.mark.parametrize(
     "formatting_review",
     [
-        pytest.param(
-            {
-                "figure_and_tables": [
-                    {"figure": "Figure 1", "detected_issue": "too wide"}
-                ]
-            },
-            marks=pytest.mark.xfail(
-                strict=True, reason="a list of figure issues reads as no issues"
-            ),
-        ),
-        pytest.param(
-            {"figure_and_tables": {"Figure 1": "too wide"}},
-            marks=pytest.mark.xfail(
-                strict=True, reason="figure issues given as text read as no issues"
-            ),
-        ),
+        {"figure_and_tables": [{"figure": "Figure 1", "detected_issue": "too wide"}]},
+        {"figure_and_tables": {"Figure 1": "too wide"}},
         {"other_issues": "The abstract runs into the margin."},
         {"other_issues": ["The abstract runs into the margin."]},
     ],
@@ -316,9 +293,6 @@ def test_a_canonical_formatting_review_comes_back_unchanged(tmp_path, monkeypatc
     assert json.dumps(review) == json.dumps(canonical)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="an uncompilable revision or formatting fix is not degraded"
-)
 def test_uncompilable_revisions_and_formatting_fixes_are_degraded(
     tmp_path, monkeypatch
 ):
