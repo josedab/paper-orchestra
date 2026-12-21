@@ -276,14 +276,15 @@ class CopilotProvider:
         # time leaves its build running for the next start to wait on, in a daemon
         # thread so that it cannot hold up exit.
         if self._provisioning is None:
-            self._provisioning = concurrent.futures.Future()
-            self._provisioning.set_running_or_notify_cancel()
+            build = concurrent.futures.Future()
+            build.set_running_or_notify_cancel()
             threading.Thread(
                 target=_fulfil,
-                args=(self._provisioning, self._new_client, self._base_directory),
+                args=(build, self._new_client, self._base_directory),
                 name="copilot-provision",
                 daemon=True,
             ).start()
+            self._provisioning = build
         return self._provisioning
 
     def _new_client(self, base_directory: str) -> tuple[Any, str]:
