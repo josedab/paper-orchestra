@@ -133,9 +133,6 @@ def test_an_enrichment_error_keeps_the_retries_of_its_lookup(
     assert (details["dropped"]["error"], details["s2_retries"]) == (1, 1)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="an error-shaped discovery reply reads as no candidates"
-)
 def test_a_discovery_reply_without_a_candidates_list_is_a_failed_search_task(
     paper, tmp_path, monkeypatch, fake_s2
 ):

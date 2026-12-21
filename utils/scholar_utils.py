@@ -73,6 +73,20 @@ def _retry_after_s(rsp) -> float:
     return max(retry_at.timestamp() - time.time(), 0.0)
 
 
+def _search_results(body) -> list | None:
+    if not isinstance(body, dict):
+        return None
+    if "data" in body:
+        data = body["data"]
+        if data is None:
+            return []
+        return data if isinstance(data, list) else None
+    total = body.get("total")
+    if isinstance(total, (int, float)) and not isinstance(total, bool):
+        return []
+    return None
+
+
 def s2_title_search(
     title_query: str, year_hint: int = None, cutoff_date: str = None
 ) -> S2Match | S2Miss:
@@ -117,11 +131,16 @@ def s2_title_search(
         else:
             if rsp.status_code == 200:
                 try:
-                    results = rsp.json().get("data") or []
-                except (ValueError, AttributeError) as error:
+                    body = rsp.json()
+                except ValueError as error:
                     raise SemanticScholarError(
                         "error", retries, f"unreadable response: {error}"
                     ) from error
+                results = _search_results(body)
+                if results is None:
+                    raise SemanticScholarError(
+                        "error", retries, f"unexpected response: {body!r:.200}"
+                    )
                 break
             if rsp.status_code != 429 and rsp.status_code < 500:
                 raise SemanticScholarError("error", retries, f"HTTP {rsp.status_code}")
@@ -136,10 +155,11 @@ def s2_title_search(
     filtered_by_cutoff = False
 
     for r in results:
-        if not r.get("title"):
+        title = r.get("title") if isinstance(r, dict) else None
+        if not isinstance(title, str) or not title:
             continue
 
-        ratio = fuzz.ratio(title_query.lower(), r["title"].lower())
+        ratio = fuzz.ratio(title_query.lower(), title.lower())
         if year_hint and r.get("year") == year_hint:
             ratio += 10
 

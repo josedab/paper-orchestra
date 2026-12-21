@@ -539,7 +539,12 @@ class HybridLiteratureAgent:
             temperature=0.1 if task.get("search_type") == "targeted" else 0.4,
             parse=llm.parse_json,
         )
-        return found.get("candidates", []) if found else []
+        candidates = found.get("candidates") if isinstance(found, dict) else None
+        if not isinstance(candidates, list):
+            raise ValueError(
+                f"the discovery reply has no candidates list: {found!r:.200}"
+            )
+        return candidates
 
     def _synthesize_content(self, outline, papers: List[PaperData], cutoff_date: str):
         paper_keys = [p.citation_key for p in papers]
