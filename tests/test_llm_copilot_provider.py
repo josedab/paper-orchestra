@@ -684,7 +684,6 @@ def test_generate_reaches_copilot_through_the_shared_retry_loop(
     ]
     provider = make_provider(fake)
     sleeps = []
-    monkeypatch.setitem(_core.PROVIDERS, "copilot", lambda: CopilotProvider)
     monkeypatch.setitem(_core._instances, "copilot", provider)
     monkeypatch.setattr(_core, "_warned", set())
     monkeypatch.setattr(_core, "_sleep", sleeps.append)

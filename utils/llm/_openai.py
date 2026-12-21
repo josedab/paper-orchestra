@@ -5,7 +5,6 @@ import openai
 
 from utils.llm import _pdf
 from utils.llm._types import (
-    Capability,
     ConfigError,
     Image,
     ModelRef,
@@ -15,8 +14,6 @@ from utils.llm._types import (
 
 
 class OpenAIProvider:
-    CEILING = frozenset({Capability.IMAGE_INPUT})
-
     def __init__(self):
         api_key = os.environ.get("OPENAI_API_KEY")
         if not api_key:

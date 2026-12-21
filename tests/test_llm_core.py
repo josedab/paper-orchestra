@@ -30,7 +30,6 @@ def fake_provider(monkeypatch, *, name="gemini", ceiling=(), replies=()):
     pending = list(replies)
 
     class FakeProvider:
-        CEILING = frozenset(ceiling)
         constructed = 0
         requests = []
 
@@ -47,7 +46,8 @@ def fake_provider(monkeypatch, *, name="gemini", ceiling=(), replies=()):
         def generate_image(self, model, request):
             return self.complete(model, request)
 
-    monkeypatch.setitem(_core.PROVIDERS, name, lambda: FakeProvider)
+    entry = _core.ProviderEntry(frozenset(ceiling), lambda: FakeProvider)
+    monkeypatch.setitem(_core.PROVIDERS, name, entry)
     return FakeProvider
 
 
@@ -140,14 +140,38 @@ def test_missing_pdf_input_is_left_for_the_provider_to_adapt(monkeypatch):
     assert provider.requests == [("m", TextRequest((pdf, "Summarize.")))]
 
 
-def test_require_checks_the_class_ceiling_without_building_a_provider(monkeypatch):
-    class Unbuildable:
-        CEILING = frozenset({Capability.IMAGE_INPUT})
+def without_the_openai_sdk(monkeypatch):
+    monkeypatch.setitem(sys.modules, "openai", None)
+    monkeypatch.delitem(sys.modules, "utils.llm._openai", raising=False)
 
-        def __init__(self):
-            raise AssertionError("require must not build a provider")
 
-    monkeypatch.setitem(_core.PROVIDERS, "copilot", lambda: Unbuildable)
+def test_capabilities_are_known_without_the_providers_sdk(monkeypatch):
+    without_the_openai_sdk(monkeypatch)
+    llm.require("openai:gpt-4o", Capability.IMAGE_INPUT, Capability.PDF_INPUT)
+    with pytest.raises(llm.CapabilityError) as caught:
+        llm.require("openai:gpt-4o", Capability.IMAGE_OUTPUT)
+    assert caught.value.capability is Capability.IMAGE_OUTPUT
+
+
+def test_a_missing_provider_sdk_is_a_config_error_when_the_provider_is_built(
+    monkeypatch, sleeps
+):
+    without_the_openai_sdk(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    with pytest.raises(llm.ConfigError, match="openai: models need a package"):
+        llm.generate("openai:gpt-4o", "Hi.")
+    assert sleeps == []
+    assert _core._instances == {}
+
+
+def test_require_reads_the_registered_ceiling_without_loading_a_provider(
+    monkeypatch,
+):
+    def unloadable():
+        raise AssertionError("require must not load a provider")
+
+    entry = _core.ProviderEntry(frozenset({Capability.IMAGE_INPUT}), unloadable)
+    monkeypatch.setitem(_core.PROVIDERS, "copilot", entry)
     llm.require(
         "copilot:m",
         Capability.IMAGE_INPUT,
@@ -171,8 +195,6 @@ def test_credentials_error_comes_before_any_attempt_and_is_not_cached(
     builds = []
 
     class NeedsKey:
-        CEILING = frozenset()
-
         def __init__(self):
             builds.append(self)
             if len(builds) == 1:
@@ -181,7 +203,9 @@ def test_credentials_error_comes_before_any_attempt_and_is_not_cached(
         def complete(self, model, request):
             return "ok"
 
-    monkeypatch.setitem(_core.PROVIDERS, "gemini", lambda: NeedsKey)
+    monkeypatch.setitem(
+        _core.PROVIDERS, "gemini", _core.ProviderEntry(frozenset(), lambda: NeedsKey)
+    )
     with pytest.raises(llm.ConfigError, match="GEMINI_API_KEY must be set."):
         llm.generate("gemini:m", "x")
     assert capsys.readouterr().out == ""

@@ -61,10 +61,27 @@ def _load_copilot():
     return CopilotProvider
 
 
-PROVIDERS: dict[str, Callable[[], type]] = {
-    "copilot": _load_copilot,
-    "gemini": _load_gemini,
-    "openai": _load_openai,
+@dataclasses.dataclass(frozen=True)
+class ProviderEntry:
+    ceiling: frozenset[Capability]
+    load: Callable[[], type]
+
+
+PROVIDERS: dict[str, ProviderEntry] = {
+    "copilot": ProviderEntry(frozenset({Capability.IMAGE_INPUT}), _load_copilot),
+    "gemini": ProviderEntry(
+        frozenset(
+            {
+                Capability.TEMPERATURE,
+                Capability.IMAGE_INPUT,
+                Capability.PDF_INPUT,
+                Capability.GROUNDED_SEARCH,
+                Capability.IMAGE_OUTPUT,
+            }
+        ),
+        _load_gemini,
+    ),
+    "openai": ProviderEntry(frozenset({Capability.IMAGE_INPUT}), _load_openai),
 }
 MODEL_ID_PREFIXES = ("ft",)
 
@@ -113,7 +130,7 @@ def require(model: str, *capabilities: Capability) -> None:
 
 
 def _require(ref: ModelRef, needs: Iterable[Capability]) -> frozenset[Capability]:
-    missing = frozenset(needs) - PROVIDERS[ref.provider]().CEILING
+    missing = frozenset(needs) - PROVIDERS[ref.provider].ceiling
     for need in Capability:
         if need in missing and need not in SERVED_WITHOUT:
             raise CapabilityError(ref, need, HINTS.get(need, ""))
@@ -135,7 +152,14 @@ def _gate(ref: ModelRef, request: TextRequest) -> TextRequest:
 def _provider(name: str):
     with _instances_lock:
         if name not in _instances:
-            _instances[name] = PROVIDERS[name]()()
+            try:
+                provider_class = PROVIDERS[name].load()
+            except ImportError as error:
+                raise ConfigError(
+                    f"{name}: models need a package that is not installed "
+                    f"({error}). Install the packages in requirements.txt."
+                ) from error
+            _instances[name] = provider_class()
         return _instances[name]
 
 

@@ -70,8 +70,6 @@ def sdk_client_factory(base_directory: str) -> Any:
 
 
 class CopilotProvider:
-    CEILING = frozenset({Capability.IMAGE_INPUT})
-
     def __init__(self, client_factory: Callable[[str], Any] = sdk_client_factory):
         if client_factory is sdk_client_factory and find_spec("copilot") is None:
             raise ConfigError(SDK_MISSING)

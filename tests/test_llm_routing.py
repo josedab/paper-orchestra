@@ -60,7 +60,9 @@ def test_parse_model_rejects_the_spec(spec, message):
 
 
 def test_unknown_provider_message_lists_the_registered_providers(monkeypatch):
-    monkeypatch.setitem(_core.PROVIDERS, "anthropic", lambda: None)
+    monkeypatch.setitem(
+        _core.PROVIDERS, "anthropic", _core.ProviderEntry(frozenset(), lambda: None)
+    )
     with pytest.raises(llm.ConfigError, match="anthropic:, copilot:, gemini:, openai:"):
         llm.parse_model("azure:gpt-4o")
 

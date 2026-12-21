@@ -5,7 +5,6 @@ from google import genai
 from google.genai import types
 
 from utils.llm._types import (
-    Capability,
     ConfigError,
     Image,
     ImageRequest,
@@ -16,16 +15,6 @@ from utils.llm._types import (
 
 
 class GeminiProvider:
-    CEILING = frozenset(
-        {
-            Capability.TEMPERATURE,
-            Capability.IMAGE_INPUT,
-            Capability.PDF_INPUT,
-            Capability.GROUNDED_SEARCH,
-            Capability.IMAGE_OUTPUT,
-        }
-    )
-
     def __init__(self):
         project = os.getenv("VERTEX_AI_PROJECT")
         location = os.getenv("VERTEX_AI_LOCATION")
