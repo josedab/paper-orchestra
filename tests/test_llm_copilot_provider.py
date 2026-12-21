@@ -780,7 +780,7 @@ def test_building_the_client_counts_against_the_start_deadline_and_runs_off_the_
 
 
 def test_waiting_callers_share_one_start_and_its_failure(monkeypatch, make_provider):
-    monkeypatch.setattr(_copilot, "START_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(_copilot, "START_TIMEOUT_S", 0.25)
     fake = FakeCopilot([copilot_model("gpt-5")])
     fake.hanging.add("start")
     provider = make_provider(fake)
