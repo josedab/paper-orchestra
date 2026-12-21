@@ -99,7 +99,7 @@ class _Tally:
         lost = self.dropped["rate_limited"] + self.dropped["error"]
         if lost:
             degraded.append(
-                f"candidates lost to Semantic Scholar rate limits or errors: {lost} of {self.candidates}"
+                f"candidates lost to rate limits or errors: {lost} of {self.candidates}"
             )
         if self.search_tasks_failed:
             degraded.append(
