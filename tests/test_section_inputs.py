@@ -34,7 +34,6 @@ def write_sections(paper, draft):
     ).run(str(draft))
 
 
-@pytest.mark.xfail(strict=True, reason="a missing input becomes prompt text")
 @pytest.mark.parametrize(
     "missing",
     ["outline", "template", "idea", "experimental_log", "guidelines", "citation_map"],
@@ -51,7 +50,6 @@ def test_a_missing_required_input_raises_before_any_model_call(
     assert not (tmp_path / "draft.tex").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="corrupt JSON becomes an empty input")
 @pytest.mark.parametrize("corrupt", ["citation_map", "figures_info"])
 def test_a_corrupt_json_input_raises_before_any_model_call(
     paper, tmp_path, prompts, corrupt
