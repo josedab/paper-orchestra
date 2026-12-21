@@ -86,7 +86,7 @@ def test_failed_search_tasks_are_counted_and_permanent_ones_are_not_retried(
 def run_with_candidates(paper, tmp_path, monkeypatch, candidates):
     task = {"section": "Introduction", "focus": "adapters", "context": ""}
     monkeypatch.setattr(
-        HybridLiteratureAgent, "_collect_search_tasks", lambda agent, outline: [task]
+        literature_review_agent, "collect_search_tasks", lambda outline: [task]
     )
     monkeypatch.setattr(
         HybridLiteratureAgent,
@@ -201,7 +201,7 @@ def test_a_config_error_in_discovery_cancels_the_queued_searches(
         for index in range(30)
     ]
     monkeypatch.setattr(
-        HybridLiteratureAgent, "_collect_search_tasks", lambda agent, outline: tasks
+        literature_review_agent, "collect_search_tasks", lambda outline: tasks
     )
     monkeypatch.setattr(
         literature_review_agent.llm, "generate", misconfigured_calls.call
@@ -230,7 +230,7 @@ def test_a_literature_draft_that_keeps_failing_the_checks_fails_its_stage(
         return edited
 
     monkeypatch.setattr(
-        HybridLiteratureAgent, "_collect_search_tasks", lambda agent, outline: [task]
+        literature_review_agent, "collect_search_tasks", lambda outline: [task]
     )
     monkeypatch.setattr(
         HybridLiteratureAgent,
