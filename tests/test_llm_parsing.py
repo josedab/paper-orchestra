@@ -13,7 +13,7 @@ pytestmark = pytest.mark.usefixtures("hermetic")
         ('The answer is {"a": [1, 2]} as asked.', {"a": [1, 2]}),
         ("[1, 2, 3]", [1, 2, 3]),
         ('```json\n{"a": 1, "b": [2, 3,],}\n```', {"a": 1, "b": [2, 3]}),
-        ('{"a": "x\ty"}', {"a": "xy"}),
+        ('{"a": "x\ty"}', {"a": "x\ty"}),
         ('{"path": "C:\\data"}', {"path": "C:\\data"}),
         ('```json\nnot json\n```\n{"a": 1}', {"a": 1}),
         ("[x] then {broken", None),
@@ -25,6 +25,75 @@ pytestmark = pytest.mark.usefixtures("hermetic")
 )
 def test_parse_json(response, parsed):
     assert llm.parse_json(response) == parsed
+
+
+PROBE_REPLY = r"""Here is the outline.
+```json
+{
+  "section_plan": [
+    {"subsection_title": "3.2 Optimization Objective",
+     "content_bullets": [
+       "Define the loss $\mathcal{L} = \frac{1}{N}\sum_i \ell(\theta)$",
+       "Explain the gradient $\nabla_\theta$ and temperature $\tau$",
+       "Report tail latency $p_{99}$ and replication factor $\rho$"
+     ]}
+  ]
+}
+```"""
+
+
+def test_parse_json_keeps_latex_written_with_one_backslash():
+    section = llm.parse_json(PROBE_REPLY)["section_plan"][0]
+    assert section["content_bullets"] == [
+        r"Define the loss $\mathcal{L} = \frac{1}{N}\sum_i \ell(\theta)$",
+        r"Explain the gradient $\nabla_\theta$ and temperature $\tau$",
+        r"Report tail latency $p_{99}$ and replication factor $\rho$",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r"Use $\frac{a}{b}$",
+        r"Use $\theta$",
+        r"Use $\nabla f$",
+        r"Use $\tau$",
+        r"Use $\rho$",
+        r"Use $\beta$",
+        r"Use $\text{area}$",
+        r"Scale with \textwidth inside \begin{table}",
+        r"Cite \ref{fig:a} and \underline{this}",
+        r"Use \(\nabla f\) or \[\nabla g\]",
+    ],
+)
+def test_parse_json_reads_a_latex_command_as_latex(text):
+    reply = '{"bullet": "' + text + '"}'
+    assert llm.parse_json(reply) == {"bullet": text}
+
+
+@pytest.mark.parametrize(
+    "reply, parsed",
+    [
+        ('{"note": "first\\nsecond"}', {"note": "first\nsecond"}),
+        ('{"note": "end.\\n\\nNext"}', {"note": "end.\n\nNext"}),
+        ('{"note": "a\\t1\\r\\nb"}', {"note": "a\t1\r\nb"}),
+        (
+            '{"eq": "$\\\\theta$", "q": "\\"x\\" \\/ \\u00e9"}',
+            {"eq": "$\\theta$", "q": '"x" / é'},
+        ),
+        ('{"eq": "$\\\\mathcal{L}$",}', {"eq": "$\\mathcal{L}$"}),
+    ],
+)
+def test_parse_json_keeps_json_escapes_that_are_not_latex(reply, parsed):
+    assert llm.parse_json(reply) == parsed
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ['{"a": "x\\u0008y"}', '{"a": ["bell\\u0007"]}', '{"a\\f": 1}'],
+)
+def test_parse_json_rejects_a_string_that_decodes_to_a_control_character(reply):
+    assert llm.parse_json(reply) is None
 
 
 @pytest.mark.parametrize(
