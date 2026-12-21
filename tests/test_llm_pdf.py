@@ -1,4 +1,5 @@
 import io
+import os
 import sys
 
 import PIL.Image
@@ -184,3 +185,22 @@ def test_pymupdf_runs_under_one_lock(make_pdf, monkeypatch):
     monkeypatch.setattr(pymupdf, "open", open_and_check)
     _pdf.adapt(REF, (pdf,), with_pages=True)
     assert held == [True]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_child_forked_while_a_pdf_renders_gets_a_free_pymupdf_lock():
+    read_fd, write_fd = os.pipe()
+    with _pdf._pymupdf_lock:
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.close(read_fd)
+                free = _pdf._pymupdf_lock.acquire(timeout=1)
+                os.write(write_fd, b"free" if free else b"held")
+            finally:
+                os._exit(0)
+    os.close(write_fd)
+    with os.fdopen(read_fd) as reader:
+        child_saw = reader.read()
+    os.waitpid(pid, 0)
+    assert child_saw == "free"

@@ -1,4 +1,5 @@
 import io
+import os
 import threading
 from typing import Sequence
 
@@ -16,6 +17,15 @@ MAX_PAGES = 15
 MIN_TEXT_CHARS = 100
 # PyMuPDF is not thread-safe, and the pipeline calls models from worker threads.
 _pymupdf_lock = threading.Lock()
+
+
+def _reset_after_fork() -> None:
+    global _pymupdf_lock
+    _pymupdf_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
 
 
 def adapt(
