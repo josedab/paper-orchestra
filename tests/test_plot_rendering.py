@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -6,6 +10,18 @@ from methods.agents import plotting_agent
 from utils import paper_banana_utils, plot_sandbox
 from utils.paper_banana_utils import execute_plot_code_worker
 from utils.plot_sandbox import RenderResult, render_plot
+
+
+def stopped(pid, within=5):
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        stat = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+        ).stdout.strip()
+        if not stat or stat.startswith("Z"):
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def bar_chart(k):
@@ -51,6 +67,56 @@ def test_infinite_loop_is_stopped_at_the_timeout(tmp_path):
     assert started.exists()
     assert result.base64_image is None
     assert "timed out after 3 s" in result.error
+
+
+@pytest.mark.xfail(strict=True, reason="a failed group kill escapes render_plot")
+def test_timeout_survives_a_failed_group_kill(monkeypatch, tmp_path):
+    def group_already_gone(pgid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "killpg", group_already_gone)
+    runner = tmp_path / "runner"
+    code = f"import os\nopen({str(runner)!r}, 'w').write(str(os.getpid()))\nwhile True:\n    pass"
+    result = render_plot(code, timeout=3)
+    assert "timed out after 3 s" in result.error
+    with pytest.raises(ChildProcessError):
+        os.waitpid(int(runner.read_text()), os.WNOHANG)
+
+
+@pytest.mark.xfail(strict=True, reason="helpers outlive a render that ended")
+@pytest.mark.parametrize("ending", ["plt.plot([1, 2])", "1 / 0", "sys.exit(0)"])
+def test_render_stops_helpers_however_it_ends(tmp_path, ending):
+    helper = tmp_path / "helper"
+    code = f"""import subprocess
+import sys
+import matplotlib.pyplot as plt
+open({str(helper)!r}, "w").write(str(subprocess.Popen(["sleep", "60"]).pid))
+{ending}
+"""
+    render_plot(code)
+    assert stopped(int(helper.read_text()))
+
+
+@pytest.mark.xfail(strict=True, reason="sys.exit skips the runner's own save")
+def test_early_exit_with_its_own_jpeg_is_a_failed_render():
+    code = (
+        "import sys\n"
+        "import matplotlib.pyplot as plt\n"
+        "plt.plot([1, 2])\n"
+        "plt.savefig('figure.jpg', dpi=20)\n"
+        "sys.exit(0)"
+    )
+    result = render_plot(code)
+    assert result.base64_image is None
+    assert "ended before the figure was saved" in result.error
+
+
+@pytest.mark.xfail(strict=True, reason="sandbox OSError escapes render_plot")
+def test_sandbox_errors_become_failed_renders(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "missing-python"))
+    result = render_plot("import matplotlib.pyplot as plt\nplt.plot([1, 2])")
+    assert result.base64_image is None
+    assert "missing-python" in result.error
 
 
 def test_exception_returns_its_traceback():
@@ -100,28 +166,32 @@ def test_critic_prompt_carries_the_render_error(monkeypatch):
     assert any(isinstance(part, str) and failure.error in part for part in prompt)
 
 
+def fake_figure_steps(monkeypatch, renders, caption=lambda **kwargs: ""):
+    for step in (
+        "retrieve_few_shot_examples",
+        "predict_figure_content",
+        "style_figure_content",
+    ):
+        monkeypatch.setattr(plotting_agent, step, lambda **kwargs: "")
+    monkeypatch.setattr(plotting_agent, "generate_figure_caption", caption)
+    renders = iter(renders)
+    monkeypatch.setattr(
+        plotting_agent, "generate_figure_visuals", lambda **kwargs: next(renders)
+    )
+
+
 def test_failed_rerender_is_not_masked_by_the_previous_image(
     monkeypatch, tmp_path, capsys
 ):
     first = RenderResult(base64_image="first-image")
     failed = RenderResult(error="Traceback:\nZeroDivisionError: division by zero")
-    renders = iter([first, failed, failed])
     critic_saw = []
 
     def critic(render, **kwargs):
         critic_saw.append(render)
         return "revised description", "Change the colors."
 
-    for step in (
-        "retrieve_few_shot_examples",
-        "predict_figure_content",
-        "style_figure_content",
-        "generate_figure_caption",
-    ):
-        monkeypatch.setattr(plotting_agent, step, lambda **kwargs: "")
-    monkeypatch.setattr(
-        plotting_agent, "generate_figure_visuals", lambda **kwargs: next(renders)
-    )
+    fake_figure_steps(monkeypatch, [first, failed, failed])
     monkeypatch.setattr(plotting_agent, "critique_and_revise_figure", critic)
 
     result = plotting_agent.process_single_figure(
@@ -135,3 +205,21 @@ def test_failed_rerender_is_not_masked_by_the_previous_image(
         "[fig1] Render failed:\n[fig1] Traceback:\n"
         "[fig1] ZeroDivisionError: division by zero"
     ) in capsys.readouterr().out
+
+
+@pytest.mark.xfail(strict=True, reason="a caption error drops the failed figure")
+def test_failed_figure_keeps_its_error_when_captioning_would_fail(
+    monkeypatch, tmp_path
+):
+    def caption(**kwargs):
+        raise RuntimeError("caption model unavailable")
+
+    failed = RenderResult(error="Plot code timed out after 60 s and was stopped.")
+    fake_figure_steps(monkeypatch, [failed], caption=caption)
+
+    result = plotting_agent.process_single_figure(
+        {"figure_id": "fig1", "plot_type": "plot"}, str(tmp_path), max_critic_rounds=0
+    )
+
+    assert result["base64_img"] is None
+    assert result["render_error"] == failed.error
