@@ -129,6 +129,8 @@ class FakeCopilotClient:
 
     async def ping(self, message=None):
         self.service.record("ping")
+        if self._rpc is None:
+            await self.start()
         if not self.connected:
             raise RuntimeError("Client not connected")
 

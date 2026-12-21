@@ -451,6 +451,31 @@ def test_a_runtime_that_cannot_open_a_session_is_restarted(
     assert fake.spawns == 2
 
 
+def test_a_turn_that_fails_after_its_runtime_was_retired_leaves_it_stopped(
+    monkeypatch, make_provider
+):
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    fake.replies = [RuntimeError("the connection dropped")]
+    provider = make_provider(fake)
+    fake.gate.clear()
+    held = in_background(provider.complete, "gpt-5", ask("Held."))
+    assert eventually(lambda: fake.in_flight == 1)
+
+    fake.session_gate.clear()
+    with monkeypatch.context() as short:
+        short.setattr(_copilot, "START_TIMEOUT_S", 0.05)
+        with pytest.raises(ProviderError, match="did not open a session"):
+            provider.complete("gpt-5", ask("Retires the runtime."))
+    assert eventually(lambda: fake.finished == ["force_stop"])
+    fake.session_gate.set()
+    fake.gate.set()
+
+    assert eventually(lambda: held), "the held call never returned"
+    assert str(held[0]) == "the connection dropped"
+    assert fake.spawns == 1
+    assert not fake.clients[0].connected
+
+
 def test_concurrent_callers_share_one_start_and_cap_turns_in_flight(make_provider):
     fake = FakeCopilot([copilot_model("gpt-5")])
     provider = make_provider(fake)
