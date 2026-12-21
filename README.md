@@ -98,7 +98,7 @@ python -m copilot download-runtime  # optional, the first call downloads it othe
 export COPILOT_GITHUB_TOKEN="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token)"
 ```
 
-The SDK runs a Copilot runtime that it downloads from GitHub releases on first use. Set `COPILOT_CLI_PATH` to use a runtime you already have.
+The SDK runs a Copilot runtime that it downloads from GitHub releases on first use. Each attempt gives the runtime 5 minutes to download and start, so on a slow connection, run the download command first. Set `COPILOT_CLI_PATH` to use a runtime you already have.
 
 The token can also go in `.env`. `gh` prefers `GH_TOKEN` and `GITHUB_TOKEN` over its stored login, so `env -u GH_TOKEN -u GITHUB_TOKEN` makes `gh auth token` print the OAuth token from your `gh auth login` rather than a token already set in your shell, which may belong to another account. When `COPILOT_GITHUB_TOKEN` is set, PaperOrchestra hands it to the runtime as the only login, so a rejected token stops the run instead of quietly using another account. With no `COPILOT_GITHUB_TOKEN`, the runtime falls back to `GH_TOKEN`, `GITHUB_TOKEN` or your `gh auth login` session. Classic `ghp_` personal access tokens do not work.
 
