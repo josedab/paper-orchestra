@@ -21,7 +21,6 @@ def literature_agent(paper, tmp_path):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="discovery swallows a ConfigError")
 def test_a_config_error_in_discovery_reaches_the_caller(paper, tmp_path, monkeypatch):
     def generate(model, parts, **kwargs):
         if kwargs.get("grounded_search"):
@@ -36,10 +35,6 @@ def test_a_config_error_in_discovery_reaches_the_caller(paper, tmp_path, monkeyp
     assert not (tmp_path / "literature" / "references.bib").exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="permanent failures are retried and failed tasks are not counted",
-)
 def test_failed_search_tasks_are_counted_and_permanent_ones_are_not_retried(
     paper, tmp_path, monkeypatch, fake_s2
 ):

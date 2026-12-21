@@ -96,7 +96,7 @@ def _stages(run: _PaperRun):
         ),
         Stage(
             name="literature",
-            version="1",
+            version="2",
             inputs=context,
             settings=writer_settings,
             outputs=(
@@ -218,7 +218,7 @@ def _check_outline(path: str):
 
 
 def _run_literature(run: _PaperRun):
-    HybridLiteratureAgent(
+    agent = HybridLiteratureAgent(
         idea_path=run.idea_file_path,
         experimental_log_path=run.experimental_log_file_path,
         latex_template_path=run.template_source_path,
@@ -226,11 +226,13 @@ def _run_literature(run: _PaperRun):
         output_dir=run.literature_agent_output_dir,
         model_name=run.writer_model_name,
         max_workers=3,
-    ).run(
+    )
+    agent.run(
         outline_path=run.outline_v0_path,
         cutoff_date=run.research_cutoff,
     )
     shutil.copy(run.outline_v1_path, run.outline_file_path)
+    return agent.outcome.to_json()
 
 
 def _run_plotting(run: _PaperRun):

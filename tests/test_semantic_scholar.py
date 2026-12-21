@@ -6,7 +6,6 @@ from utils.scholar_utils import s2_title_search
 TITLE = "LoRA: Low-Rank Adaptation of Large Language Models"
 
 
-@pytest.mark.xfail(strict=True, reason="a 429 ends the lookup as no match")
 def test_429s_recover_with_counted_retries(fake_s2):
     fake_s2.replies[TITLE] = [
         fake_s2.answer(429, retry_after="3"),
@@ -20,7 +19,6 @@ def test_429s_recover_with_counted_retries(fake_s2):
     assert (lookup.paper, lookup.retries) == (fake_s2.record(TITLE), 2)
 
 
-@pytest.mark.xfail(strict=True, reason="a failed lookup returns None")
 @pytest.mark.parametrize(
     "replies, kind, sleeps",
     [
@@ -48,7 +46,6 @@ def test_a_lookup_without_an_answer_raises_after_bounded_retries(
     assert fake_s2.requests == [TITLE] * len(replies)
 
 
-@pytest.mark.xfail(strict=True, reason="a miss returns None")
 @pytest.mark.parametrize(
     "found, reason",
     [

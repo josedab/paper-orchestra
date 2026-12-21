@@ -18,14 +18,16 @@ import re
 import datetime
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict, dataclass, field
 from typing import List, Optional, Dict
 from pydantic import BaseModel
 
 from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
+from methods.run_report import StageFailed, StageOutcome, describe
 from utils import llm
-from utils.scholar_utils import s2_title_search
+from utils.scholar_utils import S2Miss, SemanticScholarError, s2_title_search
 
 
 class CandidatePaper(BaseModel):
@@ -58,6 +60,52 @@ class PaperData(BaseModel):
 class WriterOutput(BaseModel):
     sections_written: List[str]
     latex_code: str
+
+
+_DROP_REASONS = (
+    "no_match",
+    "rate_limited",
+    "missing_abstract",
+    "after_cutoff",
+    "error",
+)
+
+
+@dataclass
+class _Tally:
+    search_tasks: int = 0
+    search_tasks_failed: int = 0
+    candidates: int = 0
+    verified: int = 0
+    duplicates: int = 0
+    dropped: dict = field(default_factory=lambda: dict.fromkeys(_DROP_REASONS, 0))
+    s2_retries: int = 0
+    error_samples: list = field(default_factory=list)
+
+    def add(self, result: str, retries: int, error: Exception | None):
+        self.candidates += 1
+        self.s2_retries += retries
+        if result == "verified":
+            self.verified += 1
+        elif result == "duplicate":
+            self.duplicates += 1
+        else:
+            self.dropped[result] += 1
+        if error is not None and len(self.error_samples) < 3:
+            self.error_samples.append(describe(error))
+
+    def outcome(self) -> StageOutcome:
+        degraded = []
+        lost = self.dropped["rate_limited"] + self.dropped["error"]
+        if lost:
+            degraded.append(
+                f"candidates lost to Semantic Scholar rate limits or errors: {lost} of {self.candidates}"
+            )
+        if self.search_tasks_failed:
+            degraded.append(
+                f"failed search tasks: {self.search_tasks_failed} of {self.search_tasks}"
+            )
+        return StageOutcome(tuple(degraded), asdict(self))
 
 
 class HybridLiteratureAgent:
@@ -119,13 +167,18 @@ class HybridLiteratureAgent:
             f"    -> Identified {len(search_tasks)} distinct search tasks."
         )
 
-        self._execute_tasks_in_parallel(
+        tally = self._execute_tasks_in_parallel(
             search_tasks, outline, unique_papers_registry, processed_tasks, cutoff_date
         )
 
         self._safe_print(
             f"\n✨ Final Count: {len(unique_papers_registry)} unique enriched papers retrieved."
         )
+        if not unique_papers_registry:
+            raise StageFailed(
+                "no candidate paper was verified, so the paper would have no references",
+                asdict(tally),
+            )
 
         # --- PHASE 2: ASSET GENERATION ---
         final_papers_list = list(unique_papers_registry.values())
@@ -154,6 +207,7 @@ class HybridLiteratureAgent:
         self._safe_print(
             f"✅ Done! Literature Review Outputs saved to {self.output_dir}/"
         )
+        self.outcome = tally.outcome()
 
     def _execute_tasks_in_parallel(
         self, tasks, outline, registry, processed_tasks_set, cutoff_date
@@ -167,8 +221,9 @@ class HybridLiteratureAgent:
             active_tasks.append(task)
             processed_tasks_set.add(task_id)
 
+        tally = _Tally(search_tasks=len(active_tasks))
         if not active_tasks:
-            return
+            return tally
 
         self._safe_print(f"   🔎 Phase 1a: Google Candidates Discovery (MaxPool=10)...")
         all_candidates_with_tasks = []
@@ -189,7 +244,10 @@ class HybridLiteratureAgent:
                             all_candidates_with_tasks.append(
                                 {"cand": cand_item, "task": task}
                             )
+                except llm.ConfigError:
+                    raise
                 except Exception as exc:
+                    tally.search_tasks_failed += 1
                     self._safe_print(
                         f"      ❌ Google Search failed for '{task['focus'][:20]}...': {exc}"
                     )
@@ -202,9 +260,12 @@ class HybridLiteratureAgent:
         for item in all_candidates_with_tasks:
             # wait 1s per query to avoid SS rate limits!
             time.sleep(1.0)
-            self._enrich_and_register_paper(
-                item["cand"], item["task"], registry, cutoff_date
+            tally.add(
+                *self._enrich_and_register_paper(
+                    item["cand"], item["task"], registry, cutoff_date
+                )
             )
+        return tally
 
     def _collect_search_tasks(self, outline: Dict) -> List[Dict]:
         tasks = []
@@ -310,15 +371,16 @@ class HybridLiteratureAgent:
                 f"   🔎 Exploration [{task['section']}]: '{task['focus']}'"
             )
 
-        retry_count = 0
-        while retry_count < 3:
+        for attempt in range(1, 4):
             try:
                 candidates = self._discover_candidates(task, outline, cutoff_date)
-                if candidates:
-                    return candidates
-                retry_count += 1
-            except Exception as e:
-                retry_count += 1
+            except Exception as error:
+                permanent = isinstance(error, llm.CallFailed) and error.permanent
+                if isinstance(error, llm.ConfigError) or permanent or attempt == 3:
+                    raise
+                continue
+            if candidates:
+                return candidates
         return []
 
     def _enrich_and_register_paper(self, cand, task, registry, cutoff_date):
@@ -330,55 +392,61 @@ class HybridLiteratureAgent:
 
         with self.registry_lock:
             if norm_title in registry:
-                return
+                return "duplicate", 0, None
 
         try:
-            s2_data = s2_title_search(cand_title, cand_year, cutoff_date)
+            lookup = s2_title_search(cand_title, cand_year, cutoff_date)
+            if isinstance(lookup, S2Miss):
+                return lookup.reason, lookup.retries, None
+            s2_data = lookup.paper
 
-            if s2_data:
-                if not self._is_paper_allowed(s2_data, cutoff_date):
-                    return
+            if not self._is_paper_allowed(s2_data, cutoff_date):
+                return "after_cutoff", lookup.retries, None
 
-                if not s2_data.get("abstract", ""):
-                    return
+            if not s2_data.get("abstract", ""):
+                return "missing_abstract", lookup.retries, None
 
-                authors_list = [a["name"] for a in s2_data.get("authors", [])]
-                j_info = s2_data.get("journal") or {}
+            authors_list = [a["name"] for a in s2_data.get("authors", [])]
+            j_info = s2_data.get("journal") or {}
 
-                abstract_text = s2_data.get("abstract") or ""
-                if len(abstract_text) > 1500:
-                    abstract_text = abstract_text[:1500] + "... [Truncated]"
+            abstract_text = s2_data.get("abstract") or ""
+            if len(abstract_text) > 1500:
+                abstract_text = abstract_text[:1500] + "... [Truncated]"
 
-                full_obj = PaperData(
-                    citation_key=self._generate_key(
-                        s2_data.get("authors", []),
-                        s2_data.get("year"),
-                        s2_data["title"],
-                    ),
-                    title=s2_data["title"],
-                    authors=authors_list,
-                    venue=s2_data.get("venue") or "arXiv",
-                    year=s2_data.get("year") or cand_year,
-                    abstract=abstract_text,
-                    citation_count=s2_data.get("citationCount") or 0,
-                    found_in_section=task["section"],
-                    reason=cand_reason,
-                    journal=j_info.get("name"),
-                    volume=j_info.get("volume"),
-                    pages=j_info.get("pages"),
-                    publication_date=s2_data.get("publicationDate"),
-                )
+            full_obj = PaperData(
+                citation_key=self._generate_key(
+                    s2_data.get("authors", []),
+                    s2_data.get("year"),
+                    s2_data["title"],
+                ),
+                title=s2_data["title"],
+                authors=authors_list,
+                venue=s2_data.get("venue") or "arXiv",
+                year=s2_data.get("year") or cand_year,
+                abstract=abstract_text,
+                citation_count=s2_data.get("citationCount") or 0,
+                found_in_section=task["section"],
+                reason=cand_reason,
+                journal=j_info.get("name"),
+                volume=j_info.get("volume"),
+                pages=j_info.get("pages"),
+                publication_date=s2_data.get("publicationDate"),
+            )
 
-                final_norm_title = self._normalize_title(full_obj.title)
+            final_norm_title = self._normalize_title(full_obj.title)
 
-                with self.registry_lock:
-                    if final_norm_title not in registry:
-                        registry[final_norm_title] = full_obj
-                        self._safe_print(
-                            f"      -> 📚 Added enriched paper: {full_obj.title}"
-                        )
-        except Exception as e:
-            pass
+            with self.registry_lock:
+                if final_norm_title in registry:
+                    return "duplicate", lookup.retries, None
+                registry[final_norm_title] = full_obj
+                self._safe_print(f"      -> 📚 Added enriched paper: {full_obj.title}")
+            return "verified", lookup.retries, None
+        except SemanticScholarError as error:
+            self._safe_print(f"      ❌ Dropped '{cand_title}': {error}")
+            return error.kind, error.retries, error
+        except Exception as error:
+            self._safe_print(f"      ❌ Dropped '{cand_title}': {describe(error)}")
+            return "error", 0, error
 
     def _is_paper_allowed(self, s2_data: Dict, cutoff_date_str: str) -> bool:
         if not cutoff_date_str:

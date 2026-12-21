@@ -150,7 +150,6 @@ def run_real_literature_agent(monkeypatch, titles):
     return synthesized
 
 
-@pytest.mark.xfail(strict=True, reason="dropped candidates are not counted")
 def test_semantic_scholar_drops_are_counted_in_the_run_report(
     fake_agents, fake_s2, paper_dirs, tmp_path, monkeypatch
 ):
@@ -202,7 +201,6 @@ def test_semantic_scholar_drops_are_counted_in_the_run_report(
     ]
 
 
-@pytest.mark.xfail(strict=True, reason="zero verified papers still complete the stage")
 def test_persistent_429s_fail_the_run_and_the_report_counts_them(
     fake_agents, fake_s2, paper_dirs, tmp_path, monkeypatch
 ):

@@ -250,6 +250,7 @@ from types import SimpleNamespace
 import pytest
 
 from methods import paper_writer
+from methods.run_report import StageOutcome
 
 
 class SimulatedKill(BaseException):
@@ -302,6 +303,8 @@ def fake_agents(monkeypatch):
             return outline
 
     class HybridLiteratureAgent:
+        outcome = StageOutcome()
+
         def __init__(
             self,
             idea_path,
@@ -476,5 +479,5 @@ def fake_s2(hermetic, monkeypatch):
     s2.answer = answer
     s2.record = record
     monkeypatch.setattr(scholar_utils.requests, "get", get)
-    monkeypatch.setattr(scholar_utils, "_sleep", s2.sleeps.append, raising=False)
+    monkeypatch.setattr(scholar_utils, "_sleep", s2.sleeps.append)
     return s2
