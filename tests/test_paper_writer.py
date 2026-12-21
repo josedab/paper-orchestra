@@ -52,6 +52,21 @@ def test_refinement_failure_retries_from_the_stage_at_fault(
     )
 
 
+def test_template_draft_never_replaces_the_section_draft(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    (template_dir / "raw_draft_paper.tex").write_text("A template draft.\n")
+    fake_agents.raise_on["ContentRefinementAgent"] = 1
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert fake_agents.counts["SectionWritingAgent"] == 1
+    assert fake_agents.counts["ContentRefinementAgent"] == 2
+    updated_template = run_dir / "literature_agent_output" / "updated_template.tex"
+    assert (run_dir / "latex_writeup" / "raw_draft_paper.tex").read_text() == (
+        updated_template.read_text() + "Sections.\n"
+    )
+
+
 @pytest.mark.parametrize("use_plotting", [False, True])
 def test_changed_idea_reruns_every_stage(fake_agents, paper_dirs, use_plotting):
     run_dir, template_dir = paper_dirs

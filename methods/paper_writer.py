@@ -206,7 +206,15 @@ def _rebuild_latex_writeup(run: _PaperRun):
             shutil.rmtree(path)
         else:
             os.remove(path)
-    shutil.copytree(run.latex_template_dir, run.latex_writeup_dir, dirs_exist_ok=True)
+    draft_name = osp.basename(run.raw_draft_tex_path)
+    shutil.copytree(
+        run.latex_template_dir,
+        run.latex_writeup_dir,
+        ignore=lambda directory, names: (
+            {draft_name} if directory == run.latex_template_dir else set()
+        ),
+        dirs_exist_ok=True,
+    )
     if not run.use_plotting and osp.exists(run.user_figures_dir):
         shutil.copytree(run.user_figures_dir, run.figures_dir, dirs_exist_ok=True)
 
