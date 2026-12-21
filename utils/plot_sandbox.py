@@ -20,51 +20,57 @@ class RenderResult:
 
 
 def render_plot(code: str, timeout: float = 60) -> RenderResult:
-    with tempfile.TemporaryDirectory(prefix="plot-") as workdir:
-        work = Path(workdir)
-        (work / "plot.py").write_text(code, encoding="utf-8")
-        mplconfig = work / "mplconfig"
-        mplconfig.mkdir()
-        # A child with an empty MPLCONFIGDIR rescans every system font, about 17 s on macOS.
-        font_cache = _font_cache()
-        if font_cache.is_file():
-            shutil.copy(font_cache, mplconfig)
-        env = {
-            k: v for k, v in os.environ.items() if k == "LANG" or k.startswith("LC_")
-        }
-        env.update(
-            PATH=os.environ.get("PATH", os.defpath),
-            HOME=workdir,
-            MPLBACKEND="Agg",
-            MPLCONFIGDIR=str(mplconfig),
-        )
-        child = subprocess.Popen(
-            [sys.executable, "-I", __file__, str(math.ceil(timeout) + _ORPHAN_GRACE_S)],
-            cwd=workdir,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        try:
-            child.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return RenderResult(
-                error=f"Plot code timed out after {timeout:g} s and was stopped."
-            )
-        finally:
-            _stop_group(child)
-        if (work / "done").is_file():
-            figure = (work / "figure.jpg").read_bytes()
-            return RenderResult(base64_image=base64.b64encode(figure).decode("ascii"))
-        error = work / "error.txt"
-        if error.is_file():
-            return RenderResult(error=error.read_text(encoding="utf-8"))
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="plot-", ignore_cleanup_errors=True
+        ) as workdir:
+            return _run_child(Path(workdir), code, timeout)
+    except OSError as e:
+        return RenderResult(error=f"The plot sandbox could not run the code: {e}")
+
+
+def _run_child(work: Path, code: str, timeout: float) -> RenderResult:
+    (work / "plot.py").write_text(code, encoding="utf-8")
+    mplconfig = work / "mplconfig"
+    mplconfig.mkdir()
+    # A child with an empty MPLCONFIGDIR rescans every system font, about 17 s on macOS.
+    font_cache = _font_cache()
+    if font_cache.is_file():
+        shutil.copy(font_cache, mplconfig)
+    env = {k: v for k, v in os.environ.items() if k == "LANG" or k.startswith("LC_")}
+    env.update(
+        PATH=os.environ.get("PATH", os.defpath),
+        HOME=str(work),
+        MPLBACKEND="Agg",
+        MPLCONFIGDIR=str(mplconfig),
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-I", __file__, str(math.ceil(timeout) + _ORPHAN_GRACE_S)],
+        cwd=work,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
         return RenderResult(
-            error="Plot code ended before the figure was saved"
-            f" (exit status {child.returncode})."
+            error=f"Plot code timed out after {timeout:g} s and was stopped."
         )
+    finally:
+        _stop_group(child)
+    if (work / "done").is_file():
+        figure = (work / "figure.jpg").read_bytes()
+        return RenderResult(base64_image=base64.b64encode(figure).decode("ascii"))
+    error = work / "error.txt"
+    if error.is_file():
+        return RenderResult(error=error.read_text(encoding="utf-8"))
+    return RenderResult(
+        error="Plot code ended before the figure was saved"
+        f" (exit status {child.returncode})."
+    )
 
 
 def _stop_group(child: subprocess.Popen) -> None:

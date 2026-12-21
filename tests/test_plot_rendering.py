@@ -120,7 +120,6 @@ def test_early_exit_with_its_own_jpeg_is_a_failed_render():
     assert "ended before the figure was saved" in result.error
 
 
-@pytest.mark.xfail(strict=True, reason="sandbox OSError escapes render_plot")
 def test_sandbox_errors_become_failed_renders(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "executable", str(tmp_path / "missing-python"))
     result = render_plot("import matplotlib.pyplot as plt\nplt.plot([1, 2])")
@@ -216,7 +215,6 @@ def test_failed_rerender_is_not_masked_by_the_previous_image(
     ) in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="a caption error drops the failed figure")
 def test_failed_figure_keeps_its_error_when_captioning_would_fail(
     monkeypatch, tmp_path
 ):

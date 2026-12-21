@@ -175,15 +175,17 @@ def process_single_figure(
             )
             break
 
-    print(f"[{fig_plan.get('figure_id', 'Unknown')}] Generating caption...")
-    caption = generate_figure_caption(
-        task_name=task_name,
-        raw_content=raw_content,
-        description=visual_intent,
-        figure_desc=current_description,
-        base64_image=render.base64_image,
-        model_name=model_name,
-    )
+    caption = ""
+    if render.base64_image:
+        print(f"[{fig_plan.get('figure_id', 'Unknown')}] Generating caption...")
+        caption = generate_figure_caption(
+            task_name=task_name,
+            raw_content=raw_content,
+            description=visual_intent,
+            figure_desc=current_description,
+            base64_image=render.base64_image,
+            model_name=model_name,
+        )
 
     clean_description = current_description
     if "Detailed Description:" in clean_description:
