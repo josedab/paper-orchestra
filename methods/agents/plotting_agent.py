@@ -29,6 +29,12 @@ from utils.paper_banana_utils import (
 )
 
 
+def print_render_failure(figure_id, render):
+    if render.error:
+        lines = ["Render failed:", *render.error.splitlines()]
+        print("\n".join(f"[{figure_id}] {line}" for line in lines))
+
+
 def process_single_figure(
     fig_plan,
     raw_materials_dir,
@@ -109,16 +115,16 @@ def process_single_figure(
     print(
         f"[{fig_plan.get('figure_id', 'Unknown')}] Generating initial visual with aspect ratio {aspect_ratio}..."
     )
-    base64_img = generate_figure_visuals(
+    render = generate_figure_visuals(
         task_name=task_name,
         figure_description=styled_figure_desc,
         model_name=model_name,
         image_model_name=image_model_name,
         aspect_ratio=aspect_ratio,
     )
+    print_render_failure(fig_plan.get("figure_id", "Unknown"), render)
 
     current_description = styled_figure_desc
-    current_img = base64_img
 
     # 5. Critic Iteration
     critic_history = []
@@ -132,7 +138,7 @@ def process_single_figure(
                 raw_content=raw_content,
                 description=visual_intent,
                 figure_desc=current_description,
-                base64_image=current_img,
+                render=render,
                 round_idx=round_idx,
                 model_name=model_name,
             )
@@ -154,17 +160,15 @@ def process_single_figure(
             print(
                 f"[{fig_plan.get('figure_id', 'Unknown')}] Critic round {round_idx + 1}: Changes needed. Re-generating based on suggestions..."
             )
-            current_description = revised_desc
-            new_img = generate_figure_visuals(
+            render = generate_figure_visuals(
                 task_name=task_name,
-                figure_description=current_description,
+                figure_description=revised_desc,
                 model_name=model_name,
                 image_model_name=image_model_name,
                 aspect_ratio=aspect_ratio,
             )
-
-            if new_img:
-                current_img = new_img
+            current_description = revised_desc
+            print_render_failure(fig_plan.get("figure_id", "Unknown"), render)
         except Exception as e:
             print(
                 f"[ERROR in {fig_plan.get('figure_id', 'Unknown')} Critic Round {round_idx + 1}]: {e}"
@@ -177,7 +181,7 @@ def process_single_figure(
         raw_content=raw_content,
         description=visual_intent,
         figure_desc=current_description,
-        base64_image=current_img,
+        base64_image=render.base64_image,
         model_name=model_name,
     )
 
@@ -200,7 +204,8 @@ def process_single_figure(
         "caption": caption,
         "aspect_ratio": aspect_ratio,
         "critic_history": critic_history,
-        "base64_img": current_img,
+        "base64_img": render.base64_image,
+        "render_error": render.error,
     }
 
 

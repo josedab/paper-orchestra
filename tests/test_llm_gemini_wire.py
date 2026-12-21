@@ -19,6 +19,7 @@ from methods.agents.outline_agent import OutlineAgent
 from methods.agents.section_writing_agent import SectionWritingAgent
 from test_llm_boundary import ROOT, production_files
 from utils import content_parsing_utils, paper_banana_utils, pdf_utils
+from utils.plot_sandbox import RenderResult
 
 pytestmark = pytest.mark.usefixtures("hermetic")
 
@@ -56,6 +57,7 @@ PAPER_TEXT = (
 RAW_DATA = "method,accuracy\nbase,0.71\nours,0.78"
 INTENT = "Title: Accuracy per method\nObjective: Show that sparse adapters beat the base model."
 FIGURE_DESC = "A bar chart with two bars: base at 0.71 and ours at 0.78."
+RENDER_ERROR = "Plot code timed out after 60 s and was stopped."
 BANANA_REFS = [
     {
         "id": "ref_0",
@@ -233,7 +235,11 @@ def test_banana_critique(gemini_wire, golden, paper_banana, case):
         raw_content=RAW_DATA,
         description=INTENT,
         figure_desc=FIGURE_DESC,
-        base64_image=JPEG_BASE64 if case == "with_image" else None,
+        render=(
+            RenderResult(base64_image=JPEG_BASE64)
+            if case == "with_image"
+            else RenderResult(error=RENDER_ERROR)
+        ),
         round_idx=0,
         model_name=MODEL,
     )

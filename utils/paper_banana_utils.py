@@ -13,15 +13,14 @@
 # limitations under the License.
 
 import base64
-import io
 import re
 import os
 import json
-import matplotlib.pyplot as plt
 import json_repair
 from typing import Dict, Any, List, Tuple
 
 from utils import llm
+from utils.plot_sandbox import RenderResult, render_plot
 
 cur_dir = os.path.dirname(os.path.realpath(__file__))
 PB_DIR = os.path.join(cur_dir, "../../PaperBanana")
@@ -284,37 +283,10 @@ Provide your response strictly in the following JSON format.
 # ==========================================
 
 
-def execute_plot_code_worker(code_text: str) -> str:
-    """
-    Independent plot code execution worker:
-    1. Extract code
-    2. Execute plotting
-    3. Return JPEG as Base64 string
-    """
+def execute_plot_code_worker(code_text: str) -> RenderResult:
     match = re.search(r"```python(.*?)```", code_text, re.DOTALL)
     code_clean = match.group(1).strip() if match else code_text.strip()
-
-    plt.switch_backend("Agg")
-    plt.close("all")
-    plt.rcdefaults()
-
-    try:
-        exec_globals = {}
-        exec(code_clean, exec_globals)
-        if plt.get_fignums():
-            buf = io.BytesIO()
-            plt.savefig(buf, format="jpeg", bbox_inches="tight", dpi=300)
-            plt.close("all")
-
-            buf.seek(0)
-            img_bytes = buf.read()
-            return base64.b64encode(img_bytes).decode("utf-8")
-        else:
-            return None
-
-    except Exception as e:
-        print(f"Error executing plot code: {e}")
-        return None
+    return render_plot(code_clean)
 
 
 # ==========================================
@@ -518,7 +490,7 @@ def critique_and_revise_figure(
     raw_content: str,
     description: str,
     figure_desc: str,
-    base64_image: str,
+    render: RenderResult,
     round_idx: int,
     model_name: str = "gemini-3.1-pro-preview",
 ) -> Tuple[str, str]:
@@ -536,11 +508,11 @@ def critique_and_revise_figure(
 
     contents = [system_prompt, critique_target]
 
-    if base64_image and len(base64_image) > 100:
-        contents.append(llm.Image(base64.b64decode(base64_image), "image/jpeg"))
+    if render.base64_image:
+        contents.append(llm.Image(base64.b64decode(render.base64_image), "image/jpeg"))
     else:
         contents.append(
-            "\n[SYSTEM NOTICE] The plot image could not be generated based on the current description (likely due to invalid code). Please check the description for errors (e.g., syntax issues, missing data) and provide a revised version."
+            f"\n[SYSTEM NOTICE] The plot image could not be generated based on the current description. Render error:\n{render.error}\nPlease check the description for errors (e.g., syntax issues, missing data) and provide a revised version."
         )
 
     user_prompt = f"\nDetailed Description: {figure_desc}\n{context_labels[0]}: {raw_content}\n{context_labels[1]}: {description}\nYour Output:"
@@ -574,7 +546,7 @@ def generate_figure_visuals(
     model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     aspect_ratio: str = "16:9",
-) -> str:
+) -> RenderResult:
     """
     Generates the figure based on the task type.
     """
@@ -583,8 +555,7 @@ def generate_figure_visuals(
         code_text = llm.generate(
             model_name, [PLOT_VISUALIZER_AGENT_SYSTEM_PROMPT, prompt_text]
         )
-        base64_img = execute_plot_code_worker(code_text)
-        return base64_img
+        return execute_plot_code_worker(code_text)
     else:
         # Prompt for diagram image generation
         prompt_text = f"Render an image based on the following detailed description: {figure_description}\n Note that do not include figure titles in the image. Diagram: "
@@ -597,6 +568,5 @@ def generate_figure_visuals(
                 aspect_ratio=aspect_ratio,
             )
         except llm.CallFailed as error:
-            print(f"Warning: diagram generation failed. {error}")
-            return None
-        return base64.b64encode(diagram.data).decode("utf-8")
+            return RenderResult(error=str(error))
+        return RenderResult(base64_image=base64.b64encode(diagram.data).decode("utf-8"))
