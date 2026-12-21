@@ -1,9 +1,22 @@
+import datetime
+import time
+from types import SimpleNamespace
+
 import pytest
 import requests
 
 from utils.scholar_utils import s2_title_search
 
 TITLE = "LoRA: Low-Rank Adaptation of Large Language Models"
+
+
+@pytest.fixture
+def local_time_east_of_utc(monkeypatch):
+    with monkeypatch.context() as patched:
+        patched.setenv("TZ", "JST-9")
+        time.tzset()
+        yield
+    time.tzset()
 
 
 def test_429s_recover_with_counted_retries(fake_s2):
@@ -26,9 +39,24 @@ def test_429s_recover_with_counted_retries(fake_s2):
         ([(429, "120")], "rate_limited", []),
         ([(503, None)] * 4, "error", [1, 2, 4]),
         ([requests.Timeout("read timed out")] * 4, "error", [1, 2, 4]),
+        pytest.param(
+            [requests.exceptions.ChunkedEncodingError("connection broken")] * 4,
+            "error",
+            [1, 2, 4],
+            marks=pytest.mark.xfail(
+                strict=True, reason="a ChunkedEncodingError is not retried"
+            ),
+        ),
         ([(403, None)], "error", []),
     ],
-    ids=["429", "retry_after_over_the_cap", "503", "timeout", "403"],
+    ids=[
+        "429",
+        "retry_after_over_the_cap",
+        "503",
+        "timeout",
+        "chunked_encoding",
+        "403",
+    ],
 )
 def test_a_lookup_without_an_answer_raises_after_bounded_retries(
     fake_s2, replies, kind, sleeps
@@ -61,3 +89,37 @@ def test_a_miss_says_whether_the_cutoff_dropped_the_title(fake_s2, found, reason
     lookup = s2_title_search(TITLE, 2021, "2024-11")
 
     assert lookup is not None and (lookup.reason, lookup.retries) == (reason, 0)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a Retry-After date without a zone is read as local time"
+)
+@pytest.mark.parametrize(
+    "retry_at",
+    ["Thu Jan  1 12:00:10 2026", "Thu, 01 Jan 2026 12:00:10 -0000"],
+    ids=["asctime", "minus_zero_zone"],
+)
+def test_a_retry_after_date_without_a_zone_is_read_as_gmt(
+    fake_s2, local_time_east_of_utc, monkeypatch, retry_at
+):
+    noon = datetime.datetime(2026, 1, 1, 12, tzinfo=datetime.timezone.utc)
+    monkeypatch.setattr(time, "time", noon.timestamp)
+    fake_s2.replies[TITLE] = [
+        fake_s2.answer(429, retry_after=retry_at),
+        fake_s2.answer(data=[fake_s2.record(TITLE)]),
+    ]
+
+    s2_title_search(TITLE, 2021, "2024-11")
+
+    assert fake_s2.sleeps == [10.0]
+
+
+@pytest.mark.xfail(strict=True, reason="a 200 whose data is null raises TypeError")
+def test_a_null_data_list_is_no_match(fake_s2):
+    fake_s2.replies[TITLE] = [
+        SimpleNamespace(status_code=200, headers={}, json=lambda: {"data": None})
+    ]
+
+    lookup = s2_title_search(TITLE, 2021, "2024-11")
+
+    assert (lookup.reason, lookup.retries) == ("no_match", 0)
