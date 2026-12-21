@@ -5,14 +5,42 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from autoraters import citation_f1
+from autoraters import (
+    citation_f1,
+    lit_review_quality,
+    sxs_lit_review_quality,
+    sxs_paper_quality,
+)
 from utils import llm, pdf_utils, scholar_utils
+from utils.llm import _core
 from utils.scholar_utils import SemanticScholarError
 
 pytestmark = pytest.mark.usefixtures("hermetic")
 TITLE = "Attention Is All You Need"
 REFERENCE = f"A. Vaswani et al. {TITLE}. NeurIPS 2017."
 FOUND = 200
+PRIORITIES = '{"1": "P0"}'
+AXES = (
+    "coverage_and_completeness",
+    "relevance_and_focus",
+    "critical_analysis_and_synthesis",
+    "positioning_and_novelty",
+    "organization_and_writing",
+    "citation_practices_and_rigor",
+)
+ERROR_REPLY = '{"error": "no verdict"}'
+VERDICT = '{"comparison_justification": "Paper 1 is clearer.", "winner": "paper_1"}'
+SXS_RATERS = {
+    "sxs_paper": lambda pdf: sxs_paper_quality.rate_sxs_paper_quality(pdf, pdf),
+    "sxs_lit_review": lambda pdf: sxs_lit_review_quality.rate_sxs_lit_review("a", "b"),
+}
+
+
+def lit_review(overall=90, **axis_scores):
+    scores = {axis: {"score": 70, "justification": "Cited."} for axis in AXES}
+    for axis, score in axis_scores.items():
+        scores[axis] = {"score": score, "justification": "Cited."}
+    return json.dumps({"axis_scores": scores, "overall_score": overall})
 
 
 def repeat_last(replies):
@@ -46,7 +74,36 @@ def scholar(monkeypatch):
 
 
 @pytest.fixture
-def citation_steps(monkeypatch):
+def model(monkeypatch):
+    fake = SimpleNamespace(replies=[], requests=[])
+
+    class Provider:
+        def complete(self, model_id, request):
+            fake.requests.append(request)
+            reply = repeat_last(fake.replies)
+            return reply(request) if callable(reply) else reply
+
+    monkeypatch.setitem(
+        _core.PROVIDERS,
+        "gemini",
+        _core.ProviderEntry(frozenset(llm.Capability), lambda: Provider),
+    )
+    monkeypatch.setattr(_core, "_instances", {})
+    monkeypatch.setattr(_core, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    return fake
+
+
+@pytest.fixture
+def pdf(tmp_path):
+    path = tmp_path / "paper.pdf"
+    path.write_bytes(b"%PDF-1.4")
+    return str(path)
+
+
+@pytest.fixture
+def citation_steps(monkeypatch, model):
+    model.replies = [PRIORITIES]
     monkeypatch.setattr(
         citation_f1,
         "get_paper_references_from_pdf",
@@ -57,11 +114,6 @@ def citation_steps(monkeypatch):
         citation_f1.ReferenceF1V1Evaluator,
         "_clean_text_to_list",
         lambda evaluator, raw_text: ([REFERENCE], [TITLE]) if raw_text else ([], []),
-    )
-    monkeypatch.setattr(
-        citation_f1.ReferenceF1V1Evaluator,
-        "_get_citation_priorities",
-        lambda evaluator, paper_text, refs: {"1": "P0"},
     )
 
 
@@ -192,3 +244,95 @@ def test_a_readable_pdf_without_references_gives_an_empty_bibliography(monkeypat
     monkeypatch.setattr(llm, "generate", lambda model, parts, **kwargs: " \n")
 
     assert pdf_utils.get_paper_references_from_pdf("paper.pdf") == ""
+
+
+@pytest.mark.xfail(strict=True, reason="an incomplete priority reply defaults to P1")
+@pytest.mark.parametrize(
+    "bad_reply",
+    ["{}", ERROR_REPLY, '{"1": "P2"}', "[]"],
+    ids=["empty", "error", "unknown_priority", "list"],
+)
+def test_an_incomplete_priority_reply_is_resent(
+    scholar, citation_steps, model, tmp_path, bad_reply
+):
+    model.replies = [bad_reply, PRIORITIES]
+
+    metrics = evaluate(tmp_path)
+
+    assert (metrics["p0_recall"], len(model.requests)) == (1.0, 2)
+
+
+@pytest.mark.xfail(strict=True, reason="an incomplete priority reply is cached as P1")
+def test_priorities_that_stay_incomplete_fail_without_a_cache(
+    scholar, citation_steps, model, tmp_path
+):
+    model.replies = ["{}"]
+
+    with pytest.raises(llm.CallFailed):
+        evaluate(tmp_path)
+
+    assert len(model.requests) == _core.ATTEMPTS
+    assert not (tmp_path / "ground_truth.json").exists()
+
+
+@pytest.mark.xfail(strict=True, reason="a lit review reply without scores is a result")
+@pytest.mark.parametrize(
+    "bad_reply",
+    [
+        ERROR_REPLY,
+        lit_review(overall=140),
+        lit_review(overall=True),
+        lit_review(relevance_and_focus="high"),
+        json.dumps({"overall_score": 90}),
+    ],
+    ids=["error", "out_of_range", "boolean", "axis_not_a_number", "no_axes"],
+)
+def test_a_lit_review_reply_without_valid_scores_is_resent(model, pdf, bad_reply):
+    model.replies = [bad_reply, lit_review(overall=90)]
+
+    rating = lit_review_quality.rate_single_paper(pdf)
+
+    assert (rating.get("overall_score"), len(model.requests)) == (90, 2)
+
+
+@pytest.mark.xfail(strict=True, reason="an SxS reply without a winner is a result")
+@pytest.mark.parametrize("rater", SXS_RATERS)
+@pytest.mark.parametrize(
+    "bad_reply",
+    [ERROR_REPLY, '{"winner": "paper_3"}', '{"winner": ""}', '{"winner": null}'],
+    ids=["error", "unknown_paper", "empty", "null"],
+)
+def test_an_sxs_reply_without_a_valid_winner_is_resent(model, pdf, rater, bad_reply):
+    model.replies = [bad_reply, VERDICT]
+
+    verdict = SXS_RATERS[rater](pdf)
+
+    assert (verdict.get("winner"), len(model.requests)) == ("paper_1", 2)
+
+
+@pytest.mark.xfail(strict=True, reason="two SxS error replies are scored as a tie")
+@pytest.mark.parametrize(
+    "module", [sxs_paper_quality, sxs_lit_review_quality], ids=["paper", "lit_review"]
+)
+def test_two_error_shaped_sxs_verdicts_are_never_scored_as_a_tie(
+    model, pdf, tmp_path, monkeypatch, module
+):
+    model.replies = [ERROR_REPLY]
+    monkeypatch.setattr(
+        sxs_lit_review_quality, "load_paper", lambda path, min_size: "paper text"
+    )
+    results = {}
+
+    module._process_and_save_single_sxs(
+        "pair",
+        pdf,
+        pdf,
+        str(tmp_path / "sxs.json"),
+        results,
+        "gemini-3.1-pro-preview",
+        "exp1",
+        "exp2",
+    )
+
+    assert "category_5pt" not in results.get("pair", {})
+    assert len(model.requests) > 2
