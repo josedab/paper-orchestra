@@ -379,6 +379,27 @@ def test_a_status_code_from_the_start_decides_whether_a_retry_can_help(
     assert caught.value.permanent is True
 
 
+@pytest.mark.parametrize("phase", ["start", "get_auth_status", "list_models"])
+def test_a_startup_error_without_a_status_stops_on_a_permanent_text(
+    monkeypatch, make_provider, phase
+):
+    async def reject(self):
+        raise JsonRpcError(-32603, "400 BAD REQUEST", {})
+
+    monkeypatch.setattr(FakeCopilotClient, phase, reject)
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    provider = make_provider(fake)
+    sleeps = []
+    monkeypatch.setitem(_core._instances, "copilot", provider)
+    monkeypatch.setattr(_core, "_sleep", sleeps.append)
+
+    with pytest.raises(llm.CallFailed) as caught:
+        llm.generate("copilot:gpt-5", "Hi.")
+
+    assert (caught.value.attempts, caught.value.permanent) == (1, True)
+    assert sleeps == []
+
+
 def test_a_runtime_that_cannot_be_set_up_is_a_config_error():
     def factory(base_directory):
         raise RuntimeError("No runtime version is pinned.")
