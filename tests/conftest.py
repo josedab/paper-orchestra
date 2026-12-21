@@ -263,6 +263,7 @@ def fake_agents(monkeypatch):
         raise_on={},
         kill_on={},
         broken_draft_on=None,
+        plotting_plan=[{"figure_id": "Figure 1", "title": "Accuracy"}],
         SimulatedKill=SimulatedKill,
     )
     lock = threading.Lock()
@@ -290,9 +291,7 @@ def fake_agents(monkeypatch):
             output_filepath=None,
         ):
             record("OutlineAgent")
-            outline = {
-                "plotting_plan": [{"figure_id": "Figure 1", "title": "Accuracy"}]
-            }
+            outline = {"plotting_plan": agents.plotting_plan}
             Path(output_filepath).write_text(json.dumps(outline))
             return outline
 

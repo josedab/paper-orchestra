@@ -38,6 +38,8 @@ from utils.common_utils import (
 class _PaperRun:
     base_dir: str
     latex_template_dir: str
+    template_source_path: str
+    guidelines_source_path: str
     materials_dir: str
     user_figures_dir: str
     idea_file_path: str
@@ -67,13 +69,11 @@ class _PaperRun:
 
 
 def _stages(run: _PaperRun):
-    template_path = osp.join(run.latex_template_dir, "template.tex")
-    guidelines_path = osp.join(run.latex_template_dir, "guidelines.md")
     context = {
         "idea": run.idea_file_path,
         "experimental_log": run.experimental_log_file_path,
-        "template": template_path,
-        "guidelines": guidelines_path,
+        "template": run.template_source_path,
+        "guidelines": run.guidelines_source_path,
     }
     writer_settings = {
         "writer_model_name": run.writer_model_name,
@@ -127,7 +127,7 @@ def _stages(run: _PaperRun):
             inputs={
                 "idea": run.idea_file_path,
                 "experimental_log": run.experimental_log_file_path,
-                "guidelines": guidelines_path,
+                "guidelines": run.guidelines_source_path,
                 **figure_inputs,
             },
             settings={"writer_model_name": run.writer_model_name},
@@ -157,8 +157,8 @@ def _run_outline(run: _PaperRun):
     OutlineAgent(model_name=run.writer_model_name, cutoff_date=run.research_cutoff).run(
         idea_file=run.idea_file_path,
         experimental_log_file=run.experimental_log_file_path,
-        latex_template_file=run.latex_template_path,
-        conference_guidelines_file=run.guidelines_path,
+        latex_template_file=run.template_source_path,
+        conference_guidelines_file=run.guidelines_source_path,
         output_filepath=run.outline_v0_path,
     )
     shutil.copy(run.outline_v0_path, run.outline_file_path)
@@ -168,8 +168,8 @@ def _run_literature(run: _PaperRun):
     HybridLiteratureAgent(
         idea_path=run.idea_file_path,
         experimental_log_path=run.experimental_log_file_path,
-        latex_template_path=run.latex_template_path,
-        conference_guidelines_path=run.guidelines_path,
+        latex_template_path=run.template_source_path,
+        conference_guidelines_path=run.guidelines_source_path,
         output_dir=run.literature_agent_output_dir,
         model_name=run.writer_model_name,
         max_workers=3,
@@ -192,10 +192,26 @@ def _run_plotting(run: _PaperRun):
     )
 
 
+def _rebuild_latex_writeup(run: _PaperRun):
+    os.makedirs(run.latex_writeup_dir, exist_ok=True)
+    for name in os.listdir(run.latex_writeup_dir):
+        path = osp.join(run.latex_writeup_dir, name)
+        if path == run.raw_draft_tex_path:
+            continue
+        if osp.isdir(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+    shutil.copytree(run.latex_template_dir, run.latex_writeup_dir, dirs_exist_ok=True)
+    if not run.use_plotting and osp.exists(run.user_figures_dir):
+        shutil.copytree(run.user_figures_dir, run.figures_dir, dirs_exist_ok=True)
+
+
 def _publish_figures(run: _PaperRun):
     with open(run.plotting_results_path) as f:
         plot_results = json.load(f)
 
+    os.makedirs(run.figures_dir, exist_ok=True)
     figures_info = []
     for plot_obj in plot_results:
         if "image_path" in plot_obj:
@@ -287,6 +303,8 @@ def write_single_paper(
     run = _PaperRun(
         base_dir=base_dir,
         latex_template_dir=latex_template_dir,
+        template_source_path=osp.join(latex_template_dir, "template.tex"),
+        guidelines_source_path=osp.join(latex_template_dir, "guidelines.md"),
         materials_dir=materials_dir,
         user_figures_dir=osp.join(materials_dir, "figures"),
         idea_file_path=osp.join(materials_dir, idea_filename),
@@ -323,11 +341,6 @@ def write_single_paper(
     if osp.exists(run.final_pdf_path):
         os.remove(run.final_pdf_path)
 
-    if run.use_plotting:
-        os.makedirs(run.figures_dir, exist_ok=True)
-    elif osp.exists(run.user_figures_dir):
-        shutil.copytree(run.user_figures_dir, run.figures_dir, dirs_exist_ok=True)
-
     max_n_tries = 3
     for cur_try in range(max_n_tries):
         try:
@@ -335,9 +348,7 @@ def write_single_paper(
                 run.materials_dir
             ), f"Please make sure '{run.materials_dir}' exists!"
 
-            shutil.copytree(
-                run.latex_template_dir, run.latex_writeup_dir, dirs_exist_ok=True
-            )
+            _rebuild_latex_writeup(run)
 
             assert osp.exists(
                 run.guidelines_path

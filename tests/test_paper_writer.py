@@ -1,3 +1,5 @@
+import json
+import shutil
 from collections import Counter
 
 import pytest
@@ -133,6 +135,96 @@ def test_kill_after_the_literature_commit_keeps_outline_json(
         SectionWritingAgent=1, ContentRefinementAgent=1
     )
     assert (run_dir / "outline.json").read_bytes() == outline
+
+
+def files(directory):
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_new_figure_plan_replaces_the_published_figures(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=True
+    )
+    (run_dir / "raw_materials" / "idea_dense.md").write_text("A sharper idea.\n")
+    fake_agents.plotting_plan = [{"figure_id": "Figure 2", "title": "Latency"}]
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=True, resume=True
+    )
+
+    published = run_dir / "latex_writeup" / "figures"
+    assert sorted(files(published)) == ["figure_2.jpg", "info.json"]
+    assert json.loads((published / "info.json").read_text()) == [
+        {"name": "figure_2.jpg", "caption": "Latency"}
+    ]
+
+
+def test_resume_drops_a_stale_published_figure(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    published = run_dir / "latex_writeup" / "figures"
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=True
+    )
+    first_run = Counter(fake_agents.counts)
+    (published / "stale.jpg").write_bytes(b"jpg")
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=True, resume=True
+    )
+
+    assert fake_agents.counts == first_run
+    assert sorted(files(published)) == ["figure_1.jpg", "info.json"]
+
+
+def test_published_user_figures_match_raw_materials(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    user_figures = run_dir / "raw_materials" / "figures"
+    published = run_dir / "latex_writeup" / "figures"
+    (user_figures / "dropped_plot.png").write_bytes(b"png")
+    fake_agents.raise_on["SectionWritingAgent"] = 1
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    assert files(published) == files(user_figures)
+
+    (user_figures / "dropped_plot.png").unlink()
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    assert files(published) == files(user_figures)
+
+
+def test_resume_with_another_template_drops_the_old_template_files(
+    fake_agents, paper_dirs, tmp_path
+):
+    run_dir, template_dir = paper_dirs
+    other_template = tmp_path / "other_template"
+    shutil.copytree(template_dir, other_template)
+    (other_template / "conference.sty").unlink()
+    (other_template / "other.sty").write_text("% other style\n")
+    writeup = run_dir / "latex_writeup"
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    draft = (writeup / "raw_draft_paper.tex").read_bytes()
+    first_run = Counter(fake_agents.counts)
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(other_template), resume=True
+    )
+
+    assert fake_agents.counts - first_run == Counter(ContentRefinementAgent=1)
+    assert sorted(files(writeup)) == [
+        "figures/info.json",
+        "figures/user_plot.png",
+        "guidelines.md",
+        "other.sty",
+        "raw_draft_paper.tex",
+        "references.bib",
+        "template.tex",
+    ]
+    assert (writeup / "raw_draft_paper.tex").read_bytes() == draft
 
 
 def test_plotting_shim_keeps_the_old_positional_order(monkeypatch):
