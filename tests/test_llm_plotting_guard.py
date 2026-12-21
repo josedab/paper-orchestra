@@ -140,3 +140,78 @@ def test_plotting_reports_figures_planned_against_produced(
         "figures_produced": 1,
         "critic_failures": 1,
     }
+
+
+def plot(tmp_path, plan):
+    outline = tmp_path / "outline.json"
+    outline.write_text(json.dumps({"plotting_plan": plan}))
+    agent = PlottingAgent()
+    agent.run(
+        str(outline),
+        str(tmp_path),
+        output_filepath=str(tmp_path / "plots" / "plotting_results.json"),
+    )
+    return agent.outcome
+
+
+@pytest.mark.xfail(strict=True, reason="colliding ids both count as produced")
+def test_colliding_figure_ids_publish_one_image(tmp_path, model_steps):
+    outcome = plot(
+        tmp_path,
+        [
+            {"figure_id": "fig_LoRA", "plot_type": "plot"},
+            {"figure_id": "fig_lora", "plot_type": "plot"},
+        ],
+    )
+
+    assert (
+        outcome.details["figures_planned"],
+        outcome.details["figures_produced"],
+    ) == (
+        2,
+        1,
+    )
+    [lost] = outcome.details["figures_not_produced"]
+    kept = ({"fig_LoRA", "fig_lora"} - {lost["figure_id"]}).pop()
+    assert lost["reason"] == f"figure id collides with {kept}"
+    assert outcome.degraded == ("figures not produced: 1 of 2 planned",)
+    assert [path.name for path in (tmp_path / "plots" / "figures").iterdir()] == [
+        "fig_lora.jpg"
+    ]
+
+
+@pytest.mark.xfail(strict=True, reason="a missing figure id raises AttributeError")
+def test_a_figure_without_an_id_is_not_produced(tmp_path, model_steps):
+    outcome = plot(
+        tmp_path,
+        [{"plot_type": "plot"}, {"figure_id": "Figure 1", "plot_type": "plot"}],
+    )
+
+    assert outcome.details["figures_not_produced"] == [
+        {"figure_id": None, "reason": "missing figure id"}
+    ]
+    assert outcome.details["figures_produced"] == 1
+
+
+@pytest.mark.xfail(strict=True, reason="a caption failure drops the figure record")
+def test_a_caption_failure_keeps_the_figure_record_and_its_critic_rounds(
+    tmp_path, model_steps, monkeypatch
+):
+    def critic_is_down(**kwargs):
+        raise llm.CallFailed(llm.parse_model("gemini:fake"), 5, False, "503")
+
+    def captioner_is_down(**kwargs):
+        raise RuntimeError("caption model unavailable")
+
+    monkeypatch.setattr(plotting_agent, "critique_and_revise_figure", critic_is_down)
+    monkeypatch.setattr(plotting_agent, "generate_figure_caption", captioner_is_down)
+
+    outcome = plot(tmp_path, [{"figure_id": "Figure 1", "plot_type": "plot"}])
+
+    assert outcome.details["critic_failures"] == 1
+    assert outcome.details["figures_not_produced"] == [
+        {"figure_id": "Figure 1", "reason": "RuntimeError: caption model unavailable"}
+    ]
+    [record] = json.loads((tmp_path / "plots" / "plotting_results.json").read_text())
+    assert record["caption_error"] == "RuntimeError: caption model unavailable"
+    assert "image_path" not in record
