@@ -20,7 +20,11 @@ import shutil
 from utils.pdf_utils import compile_latex, load_paper, pdf_to_grid_images
 from utils import llm
 
-from autoraters.agent_review import perform_review_agentreview
+from autoraters.agent_review import (
+    REVIEW_AXES,
+    perform_review_agentreview,
+    review_score,
+)
 
 from methods.prompts.content_refinement_agent import (
     content_refinement_agent_system_prompt,
@@ -103,11 +107,8 @@ class ContentRefinementAgent:
             traceback.print_exc()
             raise ReviewFailed(describe(e)) from e
 
-        try:
-            score = float(review["Overall"])
-        except (KeyError, TypeError, ValueError):
-            score = None
-        if score is None or not 1 <= score <= 10:
+        score = review_score(review, "Overall")
+        if score is None:
             raise ReviewFailed(
                 f"the review has no Overall from 1 to 10: {review!r:.200}"
             )
@@ -197,26 +198,12 @@ Respond in JSON format with the following structure:
         return formatting_review
 
     def _extract_scores(self, review: dict) -> dict:
-        """Extracts numerical scores from the review dictionary for comparison."""
-        axes = [
-            "Originality",
-            "Quality",
-            "Clarity",
-            "Significance",
-            "Soundness",
-            "Presentation",
-            "Contribution",
-            "Overall",
-            "Confidence",
-        ]
-        scores = {}
-        for axis in axes:
-            val = review.get(axis, 0)
-            try:
-                scores[axis] = float(val)
-            except ValueError:
-                scores[axis] = 0.0
-        return scores
+        """Extracts the valid numerical scores from the review for comparison."""
+        return {
+            axis: score
+            for axis in REVIEW_AXES
+            if (score := review_score(review, axis)) is not None
+        }
 
     def run(self, texfile_path: str) -> str:
         """
@@ -382,7 +369,9 @@ INSTRUCTION:
 
                 excluded_axes = ["Overall", "Confidence"]
                 comparison_axes = [
-                    k for k in new_metrics.keys() if k not in excluded_axes
+                    k
+                    for k in new_metrics.keys()
+                    if k in old_metrics and k not in excluded_axes
                 ]
 
                 total_gain = 0.0
@@ -390,7 +379,7 @@ INSTRUCTION:
                 deltas = {}
 
                 for k in comparison_axes:
-                    delta = new_metrics.get(k, 0) - old_metrics.get(k, 0)
+                    delta = new_metrics[k] - old_metrics[k]
                     deltas[k] = delta
                     if delta > 0:
                         total_gain += delta

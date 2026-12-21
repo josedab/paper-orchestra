@@ -14,9 +14,35 @@
 
 import os
 import json
+import math
 import numpy as np
 
 from utils import llm
+
+REVIEW_AXES = {
+    "Originality": (1, 4),
+    "Quality": (1, 4),
+    "Clarity": (1, 4),
+    "Significance": (1, 4),
+    "Soundness": (1, 4),
+    "Presentation": (1, 4),
+    "Contribution": (1, 4),
+    "Overall": (1, 10),
+    "Confidence": (1, 5),
+}
+
+
+def review_score(review, axis: str) -> float | None:
+    value = review.get(axis) if isinstance(review, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        score = float(value)
+    except ValueError:
+        return None
+    low, high = REVIEW_AXES[axis]
+    return score if math.isfinite(score) and low <= score <= high else None
+
 
 # --- AGENTREVIEW SPECIFIC CONSTANTS (From role_descriptions.py) ---
 
@@ -146,28 +172,16 @@ Here is the paper you are asked to review:
         review = get_meta_review(model_name, temperature, parsed_reviews)
         if review is None:
             review = parsed_reviews[0]
-        for score, limits in [
-            ("Originality", (1, 4)),
-            ("Quality", (1, 4)),
-            ("Clarity", (1, 4)),
-            ("Significance", (1, 4)),
-            ("Soundness", (1, 4)),
-            ("Presentation", (1, 4)),
-            ("Contribution", (1, 4)),
-            ("Overall", (1, 10)),
-            ("Confidence", (1, 5)),
-        ]:
-            scores = []
-            for r in parsed_reviews:
-                if score in r:
-                    try:
-                        val = int(r[score])
-                        if limits[0] <= val <= limits[1]:
-                            scores.append(val)
-                    except (ValueError, TypeError):
-                        pass
+        for axis in REVIEW_AXES:
+            scores = [
+                score
+                for score in (review_score(r, axis) for r in parsed_reviews)
+                if score is not None
+            ]
             if scores:
-                review[score] = int(round(np.mean(scores)))
+                review[axis] = int(round(np.mean(scores)))
+            elif review_score(review, axis) is None:
+                review.pop(axis, None)
     else:
         review = llm.generate(
             model_name,

@@ -105,10 +105,6 @@ def ensemble(*replies):
     return review
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the ensemble truncates and coerces invalid scores into verdicts",
-)
 @pytest.mark.parametrize(
     "baseline, candidate",
     [(5, 10.9), (1, True)],
@@ -133,9 +129,6 @@ def test_an_invalid_ensemble_score_never_accepts_a_revision(
     assert agent.outcome.details["reviews_failed"] == 1
 
 
-@pytest.mark.xfail(
-    strict=True, reason="the ensemble truncates and coerces invalid scores"
-)
 def test_the_ensemble_averages_only_valid_ratings(monkeypatch):
     replies = iter(
         [
@@ -152,9 +145,6 @@ def test_the_ensemble_averages_only_valid_ratings(monkeypatch):
     assert review == {"Overall": 4, "Soundness": 3, "Clarity": 3}
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a missing or invalid sub-axis reads as a gain or a drop"
-)
 @pytest.mark.parametrize(
     "candidate, outcome",
     [
