@@ -5,6 +5,7 @@ import pytest
 
 from methods.agents import literature_review_agent
 from methods.agents.literature_review_agent import HybridLiteratureAgent
+from methods.run_report import StageFailed
 from utils import llm
 
 pytestmark = pytest.mark.usefixtures("hermetic")
@@ -109,6 +110,23 @@ def test_a_candidate_without_a_title_is_dropped_as_an_error(
     )
 
     assert (details["verified"], details["dropped"]["error"]) == (1, 1)
+
+
+@pytest.mark.xfail(strict=True, reason="StageFailed keeps its details only under a private attribute")
+def test_a_stage_failure_exposes_its_details(paper, tmp_path, monkeypatch, fake_s2):
+    fake_s2.replies[TITLE] = [fake_s2.answer(429)] * 4
+
+    with pytest.raises(StageFailed) as failure:
+        run_with_candidates(
+            paper,
+            tmp_path,
+            monkeypatch,
+            [{"title": TITLE, "year": 2021, "reason": "The baseline."}],
+        )
+
+    details = failure.value.details
+    assert (details["s2_retries"], details["dropped"]["rate_limited"]) == (3, 1)
+    assert fake_s2.sleeps == [1, 2, 4]
 
 
 def test_an_enrichment_error_keeps_the_retries_of_its_lookup(
