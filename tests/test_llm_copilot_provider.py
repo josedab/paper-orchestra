@@ -939,6 +939,29 @@ def test_start_retries_wait_for_the_runtime_build_already_running(
     assert len(fake.clients) == 1
 
 
+def test_a_build_thread_that_cannot_start_does_not_block_later_starts(
+    monkeypatch, make_provider
+):
+    monkeypatch.setattr(_copilot, "START_TIMEOUT_S", 1.0)
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    provider = make_provider(fake)
+    start = threading.Thread.start
+    refused = []
+
+    def refuse_the_first_build(thread):
+        if thread.name.startswith("copilot-provision") and not refused:
+            refused.append(thread.name)
+            raise RuntimeError("can't start new thread")
+        return start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", refuse_the_first_build)
+
+    with pytest.raises(ProviderError, match="can't start new thread"):
+        provider.complete("gpt-5", ask("Hi."))
+
+    assert provider.complete("gpt-5", ask("Again.")) == "ok"
+
+
 def test_a_runtime_build_still_running_does_not_hold_up_exit():
     script = (
         "from llm_fakes import FakeCopilot, copilot_model\n"
