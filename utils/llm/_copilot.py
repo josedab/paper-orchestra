@@ -101,6 +101,7 @@ class CopilotProvider:
         self._tasks: set[asyncio.Task] = set()
         self._cleanups: set[asyncio.Task] = set()
         self._starting: asyncio.Task | None = None
+        self._provisioning: concurrent.futures.Future | None = None
         self._generation: _Generation | None = None
         # Every generation whose client may be running, until a stop is confirmed.
         self._generations: set[_Generation] = set()
@@ -236,10 +237,12 @@ class CopilotProvider:
         generation = None
         try:
             async with asyncio.timeout(START_TIMEOUT_S):
-                # Building the client can download the runtime.
-                client, directory = await asyncio.to_thread(
-                    self._new_client, self._base_directory
-                )
+                build = self._provision()
+                try:
+                    client, directory = await asyncio.wrap_future(build)
+                finally:
+                    if build.done():
+                        self._provisioning = None
                 generation = _Generation(client, directory, {})
                 self._generations.add(generation)
                 await client.start()
@@ -267,6 +270,21 @@ class CopilotProvider:
             print(f"Using GitHub Copilot as {status.login} ({status.auth_type}).")
         self._generation = generation
         return generation
+
+    def _provision(self) -> concurrent.futures.Future:
+        # Building the client can download the runtime. A start that runs out of
+        # time leaves its build running for the next start to wait on, in a daemon
+        # thread so that it cannot hold up exit.
+        if self._provisioning is None:
+            self._provisioning = concurrent.futures.Future()
+            self._provisioning.set_running_or_notify_cancel()
+            threading.Thread(
+                target=_fulfil,
+                args=(self._provisioning, self._new_client, self._base_directory),
+                name="copilot-provision",
+                daemon=True,
+            ).start()
+        return self._provisioning
 
     def _new_client(self, base_directory: str) -> tuple[Any, str]:
         directory = tempfile.mkdtemp(prefix="runtime-", dir=base_directory)
@@ -407,6 +425,15 @@ class CopilotProvider:
 def _serve(loop: asyncio.AbstractEventLoop) -> None:
     loop.run_forever()
     loop.close()
+
+
+def _fulfil(future: concurrent.futures.Future, function: Callable, *args: Any) -> None:
+    try:
+        result = function(*args)
+    except BaseException as error:
+        future.set_exception(error)
+    else:
+        future.set_result(result)
 
 
 async def _quietly(awaitable, timeout: float) -> bool:
