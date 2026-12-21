@@ -72,10 +72,6 @@ def test_absent_figures_info_means_no_figures(paper, tmp_path, prompts):
     assert len(parts) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a corrupt or misshapen input reaches the model or reads as empty",
-)
 @pytest.mark.parametrize(
     "corrupt, text",
     [

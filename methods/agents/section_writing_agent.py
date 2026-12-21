@@ -123,12 +123,16 @@ class SectionWritingAgent:
         print(f" > Agent {self.__class__.__name__} starting...")
 
         outline_content = self._read_file(self.outline_path)
+        if not isinstance(json.loads(outline_content), dict):
+            raise ValueError(f"{self.outline_path} does not hold a JSON object")
         template_content = self._read_file(self.template_path)
         idea_content = self._read_file(self.idea_path)
         log_content = self._read_file(self.experimental_log_path)
         guidelines_content = self._read_file(self.guidelines_path)
 
         citation_map = self._read_json(self.citation_map_path)
+        if not isinstance(citation_map, dict):
+            raise ValueError(f"{self.citation_map_path} does not hold a JSON object")
         citation_library_content = self._format_citation_library(citation_map)
 
         figures_info = (
@@ -136,6 +140,12 @@ class SectionWritingAgent:
             if os.path.exists(self.figures_info_path)
             else []
         )
+        if not isinstance(figures_info, list) or not all(
+            isinstance(fig, dict) for fig in figures_info
+        ):
+            raise ValueError(
+                f"{self.figures_info_path} does not hold a list of objects"
+            )
         figures_content = self._format_figures_context(figures_info)
 
         figures_dir = os.path.dirname(self.figures_info_path)
