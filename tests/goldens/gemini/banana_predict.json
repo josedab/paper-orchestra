@@ -1,0 +1,40 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\nI am working on a task: given the raw data (typically in tabular or json format",
+              "len": 1223,
+              "sha256": "3ee46603d1aa174d104f557953e080cb3978ba168d2ba45118ff591b0b1b5eef"
+            }
+          },
+          {
+            "text": "Example 1:\nPlot Raw Data: {\"method\": [\"A\", \"B\"], \"accuracy\": [0.8, 0.9]}\nVisual Intent of the Desired Plot: Bar chart of accuracy per method.\nReference Plot: "
+          },
+          {
+            "inlineData": {
+              "data": {
+                "len": 159,
+                "sha256": "99888ed7ea6de3971268f31f6f4dfa838f2bd59c98e472832ee3819d16354eb8"
+              },
+              "mime_type": "image/jpeg"
+            }
+          },
+          {
+            "text": {
+              "head": "Now, based on the following plot raw data and visual intent of the desired plot,",
+              "len": 373,
+              "sha256": "89cd55553b795001495e96ebfd3c03c7a20885605a35d29f8f24de6d2e0265bb"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {},
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]

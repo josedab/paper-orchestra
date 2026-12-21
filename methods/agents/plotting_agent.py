@@ -18,6 +18,7 @@ import base64
 import concurrent.futures
 
 from utils.common_utils import load_md_file
+from utils import llm
 from utils.paper_banana_utils import (
     retrieve_few_shot_examples,
     predict_figure_content,
@@ -46,6 +47,8 @@ def process_single_figure(
         task_name = "plot" if "chart" in plot_type or "plot" in plot_type else "diagram"
     else:
         task_name = plot_type
+    if task_name == "diagram":
+        llm.require(image_model_name, llm.Capability.IMAGE_OUTPUT)
 
     # Gather raw material
     raw_content = ""

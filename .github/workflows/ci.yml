@@ -20,3 +20,14 @@ jobs:
         run: pip install -r requirements.txt pytest
       - name: Run tests
         run: python -m pytest -q
+      - name: Check the Copilot provider against the Copilot SDK
+        run: |
+          pip install microsoft-copilot-sdk==2.0.16
+          python -m pytest -q tests/test_llm_copilot_sdk_contract.py
+      - name: Upload recorded request goldens
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: recorded-goldens
+          path: tests/goldens/_recorded/
+          if-no-files-found: ignore

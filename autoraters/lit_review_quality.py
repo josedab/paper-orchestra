@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from pydantic import BaseModel, Field
 
-from utils.llm_backend_utils import call_llm_with_pdf
+from utils import llm
 from autoraters.prompts.lit_review_quality_prompts import (
     lit_review_quality_system_prompt,
 )
@@ -74,15 +74,15 @@ def rate_single_paper(
             sys_instruct = lit_review_quality_system_prompt.format(
                 avg_citation_count=avg_citation_count
             )
-            response_dict = call_llm_with_pdf(
-                pdf_path=paper_pdf_path,
-                prompt="Rate this paper.",
-                model_name=model_name,
-                system_instruction=sys_instruct,
+            review = llm.generate(
+                model_name,
+                [llm.Pdf(pdf_bytes), "Rate this paper."],
+                system=sys_instruct,
                 temperature=0.0,
+                parse=llm.parse_json,
             )
             succeed = True
-            return response_dict["parsed_response"]
+            return review
 
         except Exception as e:
             print(

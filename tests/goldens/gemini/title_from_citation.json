@@ -1,0 +1,21 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "You are an expert bibliographic parser. Extract the full research paper title fr",
+              "len": 789,
+              "sha256": "1cc59a64d88d9e1034ee259819133b2ade277275baccf435daf5df23fe81b5f7"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {},
+    "method": "generateContent",
+    "model": "gemini-3-flash-preview"
+  }
+]

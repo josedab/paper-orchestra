@@ -20,12 +20,11 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional, Dict
 from pydantic import BaseModel
-from google.genai import types  # type: ignore
 
 from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
-from utils.gemini_utils import call_gemini_with_contents, parse_gemini_latex_results
+from utils import llm
 from utils.scholar_utils import s2_title_search
 
 
@@ -84,7 +83,6 @@ class HybridLiteratureAgent:
             "conference_guidelines.md": conference_guidelines_path,
         }
         self.context_files = self._load_context_files()
-        self.google_search_tool = types.Tool(google_search=types.GoogleSearch())
 
         self.registry_lock = threading.Lock()
         self.print_lock = threading.Lock()
@@ -461,18 +459,14 @@ class HybridLiteratureAgent:
             {DiscoveryResult.model_json_schema()}
             """
 
-        response_dict = call_gemini_with_contents(
-            model_name="gemini-3-flash-preview",
-            contents=[prompt],
-            generation_configs={
-                "tools": [self.google_search_tool],
-                "temperature": 0.1 if task.get("search_type") == "targeted" else 0.4,
-            },
+        found = llm.generate(
+            "gemini-3-flash-preview",
+            [prompt],
+            grounded_search=True,
+            temperature=0.1 if task.get("search_type") == "targeted" else 0.4,
+            parse=llm.parse_json,
         )
-
-        if response_dict["parsed_response"]:
-            return response_dict["parsed_response"].get("candidates", [])
-        return []
+        return found.get("candidates", []) if found else []
 
     def _synthesize_content(self, outline, papers: List[PaperData], cutoff_date: str):
         paper_keys = [p.citation_key for p in papers]
@@ -496,13 +490,12 @@ class HybridLiteratureAgent:
         )
 
         user_prompt = "Generate the LaTeX for Introduction and Related Work sections."
-        response_dict = call_gemini_with_contents(
-            model_name=self.model_name,
-            contents=[user_prompt, json.dumps(context_payload)],
-            generation_configs={"system_instruction": writer_system_prompt},
-            result_parsing_func=parse_gemini_latex_results,
+        return llm.generate(
+            self.model_name,
+            [user_prompt, json.dumps(context_payload)],
+            system=writer_system_prompt,
+            parse=llm.parse_latex,
         )
-        return response_dict["parsed_response"]
 
     def _generate_key(self, authors_raw, year, title):
         if not authors_raw:

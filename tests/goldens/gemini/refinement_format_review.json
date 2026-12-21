@@ -1,0 +1,39 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\nAnalyze the provided page images of a research paper for formatting issues.\nYou",
+              "len": 1471,
+              "sha256": "e5698bbb387d946f27b50b5efdd5d215b7c63f8d021dc21986764c7bc6292530"
+            }
+          },
+          {
+            "inlineData": {
+              "data": {
+                "len": 75,
+                "sha256": "59b380a5bf9bfe10e06d52064d3ee25c92f313cde121ea241da64b4be9688e20"
+              },
+              "mime_type": "image/png"
+            }
+          },
+          {
+            "inlineData": {
+              "data": {
+                "len": 75,
+                "sha256": "f4530fa1dffd8f53d1c4917d17c31e0d27259984601bbde54385f82b987aeb19"
+              },
+              "mime_type": "image/png"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {},
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]

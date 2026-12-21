@@ -1,0 +1,31 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": "Paper 1:\ntext one\n\n---\n\nPaper 2:\ntext two\n\nTask: Compare the literature review quality of these two papers side by side."
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.0
+    },
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview",
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": {
+            "head": "You are an expert AI researcher and reviewer for top-tier machine learning confe",
+            "len": 1559,
+            "sha256": "98342630146c0ea10bfa964bf6e1989bf8c63d1e9b79c007d68fa124fc936219"
+          }
+        }
+      ],
+      "role": "user"
+    }
+  }
+]

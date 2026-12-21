@@ -33,8 +33,7 @@ import json
 from typing import List, Dict
 
 from methods.prompts.section_writing_agent import section_writing_agent_prompt
-from utils.gemini_utils import parse_gemini_latex_results
-from utils.llm_backend_utils import call_llm_with_images
+from utils import llm
 
 import json
 from typing import List, Dict
@@ -198,18 +197,13 @@ Here are the input materials for the paper.
 """
 
         print(" > Generating paper content with Multimodal Images...")
-        response_dict = call_llm_with_images(
-            prompt=user_prompt,
-            images=image_paths,
-            generation_configs={
-                "system_instruction": self.system_prompt,
-                "temperature": 0.7,
-            },
-            model_name=self.model_name,
-            result_parsing_func=parse_gemini_latex_results,
-            check_parsed_response_not_none=True,
+        cleaned_latex = llm.generate(
+            self.model_name,
+            [user_prompt, *map(llm.Image.from_path, image_paths)],
+            system=self.system_prompt,
+            temperature=0.7,
+            parse=llm.parse_latex,
         )
-        cleaned_latex = response_dict["parsed_response"]
 
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(cleaned_latex)

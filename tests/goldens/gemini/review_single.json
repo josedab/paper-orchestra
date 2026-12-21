@@ -1,0 +1,35 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\nRespond in the following format:\n\nTHOUGHT:\n<THOUGHT>\n\nREVIEW JSON:\n```json\n<JSO",
+              "len": 2086,
+              "sha256": "9e7fc1a1ea861ccc387305fd574b98505b0a44e4d840dfc790ce50749a8046ac"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.75
+    },
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview",
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": {
+            "head": "You are a reviewer. You write peer review of academic papers by evaluating their",
+            "len": 2342,
+            "sha256": "aae86d03ea00aec454cbe1c65fee2ab02c9676cb5d119e230dbbd0086e4d371c"
+          }
+        }
+      ],
+      "role": "user"
+    }
+  }
+]

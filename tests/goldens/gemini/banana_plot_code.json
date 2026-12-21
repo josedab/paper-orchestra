@@ -1,0 +1,24 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": "You are an expert statistical plot illustrator. Write code to generate high-quality statistical plots based on user requests."
+          },
+          {
+            "text": {
+              "head": "Use python matplotlib to generate a statistical plot based on the following deta",
+              "len": 210,
+              "sha256": "ecccc5fd5386694eebfbe2894d3811087f94bcc66b3cc1fa4154a542e04aebc6"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {},
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]

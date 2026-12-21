@@ -1,0 +1,23 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\n    ## INPUT DATA\n    -   Task Type: plot\n    -   Contextual Section: method,ac",
+              "len": 828,
+              "sha256": "008fcc23b40dd7b752f56088835e29e375aa09866859c0be93987d4bb5dac5cc"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.5
+    },
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]

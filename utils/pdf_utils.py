@@ -27,6 +27,8 @@ import numpy as np
 import cv2
 from pypdf import PdfReader  # type: ignore
 
+from utils import llm
+
 
 def load_paper(pdf_path, num_pages=None, min_size=100):
     try:
@@ -130,18 +132,10 @@ Here is the paper text:
 def extract_reference_from_pdf_text(
     paper_text: str, model_name: str = "gemini-3.1-pro-preview"
 ) -> str:
-    from utils.llm_backend_utils import call_llm_with_text_prompt
-
     instructions = papaer_text_to_reference_text_prompt_template.format(
         paper_text=paper_text
     )
-    response_dict = call_llm_with_text_prompt(
-        prompt=instructions,
-        model_name=model_name,
-        check_parsed_response_not_none=False,
-        return_json=False,
-    )
-    return response_dict["raw_response"].strip()
+    return llm.generate(model_name, [instructions]).strip()
 
 
 def get_paper_references_from_pdf(

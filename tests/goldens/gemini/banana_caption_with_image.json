@@ -1,0 +1,32 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\n    ## INPUT DATA\n    -   Task Type: plot\n    -   Contextual Section: method,ac",
+              "len": 828,
+              "sha256": "008fcc23b40dd7b752f56088835e29e375aa09866859c0be93987d4bb5dac5cc"
+            }
+          },
+          {
+            "inlineData": {
+              "data": {
+                "len": 159,
+                "sha256": "99888ed7ea6de3971268f31f6f4dfa838f2bd59c98e472832ee3819d16354eb8"
+              },
+              "mime_type": "image/jpeg"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.5
+    },
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]

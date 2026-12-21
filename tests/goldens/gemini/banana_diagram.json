@@ -1,0 +1,39 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "Render an image based on the following detailed description: A bar chart with tw",
+              "len": 182,
+              "sha256": "902064894cd2ea6ca5e5bf62297d9b0ce130477535f837bdec4c8b5188b71754"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "candidateCount": 1,
+      "imageConfig": {
+        "aspectRatio": "16:9",
+        "imageSize": "1k"
+      },
+      "responseModalities": [
+        "IMAGE"
+      ],
+      "temperature": 0.7
+    },
+    "method": "generateContent",
+    "model": "gemini-3-pro-image-preview",
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "You are an expert scientific diagram illustrator. Generate high-quality scientific diagrams based on user requests."
+        }
+      ],
+      "role": "user"
+    }
+  }
+]

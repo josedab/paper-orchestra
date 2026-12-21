@@ -1,0 +1,40 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\n## ROLE\nYou are a Lead Visual Designer for top-tier AI conferences (e.g., NeurI",
+              "len": 3454,
+              "sha256": "995b025a2322b495cc04cbeffe06686c663584179cd77c24d0c49be7a93e2fc6"
+            }
+          },
+          {
+            "text": "Target Plot for Critique:"
+          },
+          {
+            "inlineData": {
+              "data": {
+                "len": 159,
+                "sha256": "99888ed7ea6de3971268f31f6f4dfa838f2bd59c98e472832ee3819d16354eb8"
+              },
+              "mime_type": "image/jpeg"
+            }
+          },
+          {
+            "text": {
+              "head": "\nDetailed Description: A bar chart with two bars: base at 0.71 and ours at 0.78.",
+              "len": 239,
+              "sha256": "307328aa5ae3d7de477a3866bd83889700756bb6301353fb591b673415249730"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {},
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]

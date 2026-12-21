@@ -1,0 +1,28 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\n# Background & Goal\nWe are building an **AI system to automatically generate st",
+              "len": 2397,
+              "sha256": "3e36e5145ba16cb11128621c74184413d3a01730f807caa55be3c46c5b5015f4"
+            }
+          },
+          {
+            "text": {
+              "head": "**Target Input**\n- Visual Intent: Title: Accuracy per method\nObjective: Show tha",
+              "len": 556,
+              "sha256": "3801f9b2a02cca786df2ca20997b553b51f033380b76d536b37b15942b0d7738"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {},
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview"
+  }
+]

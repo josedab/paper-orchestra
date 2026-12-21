@@ -1,0 +1,28 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "\n            Find 10-15 highly relevant, influential academic papers matching th",
+              "len": 1417,
+              "sha256": "b93e1ca42280bcdafd33d2b70b1efbfaf8544e91c250061108d7928455da2996"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.4
+    },
+    "method": "generateContent",
+    "model": "gemini-3-flash-preview",
+    "tools": [
+      {
+        "googleSearch": {}
+      }
+    ]
+  }
+]
