@@ -654,10 +654,18 @@ def test_close_lets_a_turn_in_flight_delete_its_session_before_stopping(
 
 
 @pytest.mark.parametrize(
-    "hanging", [{"stop"}, {"stop", "force_stop"}], ids=["stop-hangs", "both-hang"]
+    "hanging, stops",
+    [
+        ({"stop"}, ["stop", "force_stop"]),
+        (
+            {"stop", "force_stop"},
+            ["stop"] + ["force_stop"] * (1 + _copilot.FORCE_STOP_ATTEMPTS),
+        ),
+    ],
+    ids=["stop-hangs", "both-hang"],
 )
 def test_close_gives_stop_and_force_stop_their_own_deadlines(
-    monkeypatch, make_provider, hanging
+    monkeypatch, make_provider, hanging, stops
 ):
     monkeypatch.setattr(_copilot, "STOP_TIMEOUT_S", 0.05)
     monkeypatch.setattr(_copilot, "FORCE_STOP_TIMEOUT_S", 0.05, raising=False)
@@ -669,8 +677,7 @@ def test_close_gives_stop_and_force_stop_their_own_deadlines(
 
     provider.close()
 
-    stops = [name for name, _ in fake.calls if name in ("stop", "force_stop")]
-    assert stops == ["stop", "force_stop"]
+    assert [name for name, _ in fake.calls if name in ("stop", "force_stop")] == stops
     assert not loop_thread.is_alive()
 
 
