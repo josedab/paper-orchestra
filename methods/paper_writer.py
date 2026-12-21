@@ -22,6 +22,7 @@ import time
 import tqdm
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from datetime import datetime
 
 from methods.agents.outline_agent import OutlineAgent
 from methods.agents.literature_review_agent import HybridLiteratureAgent
@@ -345,6 +346,7 @@ def write_single_paper(
     resume: bool = False,
 ):
     time_log = {"Start_Time_Absolute": time.time()}
+    research_cutoff = research_cutoff or datetime.now().strftime("%Y-%m")
 
     materials_dir = osp.join(base_dir, "raw_materials")
     latex_writeup_dir = osp.join(base_dir, "latex_writeup")

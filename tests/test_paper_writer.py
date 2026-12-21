@@ -1,6 +1,8 @@
 import json
 import shutil
 from collections import Counter
+from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -140,6 +142,32 @@ def test_literature_failure_keeps_the_plotting_work(fake_agents, paper_dirs):
 
     assert fake_agents.counts["PlottingAgent"] == 1
     assert fake_agents.counts["HybridLiteratureAgent"] == 2
+
+
+@pytest.mark.parametrize(
+    "resumed_at, cutoffs",
+    [
+        (datetime(2026, 12, 31), ["2026-12"]),
+        (datetime(2027, 1, 1), ["2026-12", "2027-01"]),
+    ],
+)
+def test_empty_cutoff_means_the_current_month(
+    fake_agents, paper_dirs, monkeypatch, resumed_at, cutoffs
+):
+    run_dir, template_dir = paper_dirs
+    clock = SimpleNamespace(now=lambda: datetime(2026, 12, 1))
+    monkeypatch.setattr(paper_writer, "datetime", clock)
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), research_cutoff=""
+    )
+    clock.now = lambda: resumed_at
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), research_cutoff="", resume=True
+    )
+
+    assert fake_agents.outline_cutoffs == cutoffs
+    assert fake_agents.counts["HybridLiteratureAgent"] == len(cutoffs)
 
 
 def test_failed_resume_leaves_no_final_paper(fake_agents, paper_dirs, monkeypatch):

@@ -98,9 +98,6 @@ def main():
             "--resume requires --output_dir, the directory of the run to resume."
         )
 
-    if args.research_cutoff is None:
-        args.research_cutoff = datetime.now().strftime("%Y-%m")
-
     if not os.path.exists(args.raw_materials_dir):
         print(
             f"Error: Raw materials directory '{args.raw_materials_dir}' does not exist."

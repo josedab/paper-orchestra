@@ -265,6 +265,7 @@ def fake_agents(monkeypatch):
         broken_draft_on=None,
         no_toolchain_on=None,
         invalid_outline_on=None,
+        outline_cutoffs=[],
         plotting_plan=[{"figure_id": "Figure 1", "title": "Accuracy"}],
         SimulatedKill=SimulatedKill,
     )
@@ -282,7 +283,7 @@ def fake_agents(monkeypatch):
 
     class OutlineAgent:
         def __init__(self, model_name="gemini-3.1-pro-preview", cutoff_date="2024-10"):
-            pass
+            agents.outline_cutoffs.append(cutoff_date)
 
         def run(
             self,
