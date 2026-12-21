@@ -161,6 +161,12 @@ def _stages(run: _PaperRun):
     return {stage.name: stage for stage in stages}
 
 
+def _is_terminal(error: BaseException) -> bool:
+    return isinstance(error, StageFailed) or (
+        isinstance(error, llm.CallFailed) and error.permanent
+    )
+
+
 def _run_stage(report: RunReport, journal: StageJournal, stage: Stage, body) -> bool:
     try:
         ran = journal.run(stage, body)
@@ -507,10 +513,11 @@ def write_single_paper(
                     if failure is not None
                 ]
                 if failures:
-                    raise next(
-                        (f for f in failures if isinstance(f, llm.ConfigError)),
-                        failures[0],
-                    )
+                    config_errors = [
+                        f for f in failures if isinstance(f, llm.ConfigError)
+                    ]
+                    terminal = [f for f in failures if _is_terminal(f)]
+                    raise (config_errors or terminal or failures)[0]
                 literature_ran = future_lit.result()
                 plotting_ran = future_plot.result()
                 if literature_ran or plotting_ran:
@@ -555,7 +562,7 @@ def write_single_paper(
             error = stage_error
             print(f"[Try {cur_try+1}/{max_n_tries}] EXCEPTION in perform_writeup:")
             print(traceback.format_exc())
-            if isinstance(stage_error, StageFailed):
+            if _is_terminal(stage_error):
                 break
             if cur_try + 1 < max_n_tries:
                 print("Try again now...")

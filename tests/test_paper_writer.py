@@ -623,7 +623,6 @@ def test_a_failed_literature_stage_is_not_journaled_or_retried(
     }
 
 
-@pytest.mark.xfail(strict=True, reason="the driver retries a permanent model failure")
 @pytest.mark.parametrize(
     "agent, stage, use_plotting",
     [
