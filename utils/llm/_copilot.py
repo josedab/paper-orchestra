@@ -293,12 +293,16 @@ def _to_turn(parts: list[str | Image]) -> tuple[str, list[dict]]:
 
 def _classify(error: Exception) -> Exception:
     data = getattr(error, "data", None)
-    if isinstance(data, dict) and isinstance(data.get("statusCode"), int):
-        retry_after = data.get("retryAfterSeconds")
+    data = data if isinstance(data, dict) else {}
+    status = data.get("statusCode")
+    status = status if isinstance(status, int) else None
+    retry_after = data.get("retryAfterSeconds")
+    retry_after = retry_after if isinstance(retry_after, (int, float)) else None
+    if status is not None or retry_after is not None:
         return ProviderError(
             str(error),
-            permanent=data["statusCode"] in PERMANENT_STATUS_CODES,
-            retry_after=retry_after if isinstance(retry_after, (int, float)) else None,
+            permanent=status in PERMANENT_STATUS_CODES,
+            retry_after=retry_after,
         )
     if isinstance(error, TimeoutError):
         return ProviderError(str(error), permanent=False)

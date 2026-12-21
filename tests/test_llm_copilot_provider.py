@@ -388,8 +388,9 @@ def test_concurrent_callers_share_one_start_and_cap_turns_in_flight(make_provide
         ({"statusCode": 429, "retryAfterSeconds": 7}, False, 7),
         ({"statusCode": 503}, False, None),
         ({"statusCode": 401}, True, None),
+        ({"retryAfterSeconds": 12}, False, 12),
     ],
-    ids=["429", "503", "401"],
+    ids=["429", "503", "401", "retry-after-without-status"],
 )
 def test_sdk_status_codes_decide_whether_a_retry_can_help(
     make_provider, data, permanent, retry_after
@@ -572,3 +573,23 @@ def test_generate_reaches_copilot_through_the_shared_retry_loop(
         "Be brief.",
         "Be brief.",
     ]
+
+
+def test_a_long_retry_after_without_a_status_code_stops_the_call(
+    monkeypatch, make_provider
+):
+    fake = FakeCopilotClient([copilot_model("fake-model")])
+    fake.replies = [
+        JsonRpcError(-32603, "Too many requests", {"retryAfterSeconds": 301})
+    ]
+    provider = make_provider(fake)
+    sleeps = []
+    monkeypatch.setitem(_core._instances, "copilot", provider)
+    monkeypatch.setattr(_core, "_sleep", sleeps.append)
+
+    with pytest.raises(llm.CallFailed) as caught:
+        llm.generate("copilot:fake-model", "Hello.")
+
+    assert (caught.value.attempts, caught.value.permanent) == (1, True)
+    assert sleeps == []
+    assert len(fake.sends) == 1
