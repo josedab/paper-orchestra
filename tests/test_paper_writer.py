@@ -1,3 +1,5 @@
+from collections import Counter
+
 import pytest
 
 from methods import paper_writer, paper_writer_with_plotting
@@ -23,19 +25,114 @@ def test_clean_run_publishes_the_final_paper(fake_agents, paper_dirs, use_plotti
 
 
 @pytest.mark.parametrize("use_plotting", [False, True])
-def test_refinement_failure_restarts_the_whole_pipeline(
-    fake_agents, paper_dirs, use_plotting
+@pytest.mark.parametrize(
+    "failure, section_calls", [("exception", 1), ("broken_draft", 2)]
+)
+def test_refinement_failure_retries_from_the_stage_at_fault(
+    fake_agents, paper_dirs, use_plotting, failure, section_calls
 ):
     run_dir, template_dir = paper_dirs
-    fake_agents.raise_on["ContentRefinementAgent"] = 1
+    if failure == "exception":
+        fake_agents.raise_on["ContentRefinementAgent"] = 1
+    else:
+        fake_agents.broken_draft_on = 1
 
     assert paper_writer.write_single_paper(
         str(run_dir), str(template_dir), use_plotting=use_plotting
     )
 
-    assert fake_agents.counts["OutlineAgent"] == 2
+    assert fake_agents.counts == Counter(
+        OutlineAgent=1,
+        HybridLiteratureAgent=1,
+        PlottingAgent=int(use_plotting),
+        SectionWritingAgent=section_calls,
+        ContentRefinementAgent=2,
+    )
+
+
+@pytest.mark.parametrize("use_plotting", [False, True])
+def test_changed_idea_reruns_every_stage(fake_agents, paper_dirs, use_plotting):
+    run_dir, template_dir = paper_dirs
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=use_plotting
+    )
+    first_run = Counter(fake_agents.counts)
+    (run_dir / "raw_materials" / "idea_dense.md").write_text("A sharper idea.\n")
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=use_plotting, resume=True
+    )
+
+    assert fake_agents.counts == first_run + first_run
+
+
+def test_fresh_run_ignores_a_complete_journal(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    first_run = Counter(fake_agents.counts)
+    marker = run_dir / "latex_writeup" / "marker.txt"
+    marker.write_text("left by the previous run\n")
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert fake_agents.counts == first_run + first_run
+    assert not marker.exists()
+
+
+def test_literature_failure_keeps_the_plotting_work(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    fake_agents.raise_on["HybridLiteratureAgent"] = 1
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=True
+    )
+
+    assert fake_agents.counts["PlottingAgent"] == 1
     assert fake_agents.counts["HybridLiteratureAgent"] == 2
-    assert fake_agents.counts["ContentRefinementAgent"] == 2
+
+
+def test_failed_resume_leaves_no_final_paper(fake_agents, paper_dirs, monkeypatch):
+    run_dir, template_dir = paper_dirs
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    (run_dir / "raw_materials" / "idea_dense.md").write_text("A sharper idea.\n")
+
+    def search_is_down(*args, **kwargs):
+        raise RuntimeError("literature search is down")
+
+    monkeypatch.setattr(paper_writer.HybridLiteratureAgent, "run", search_is_down)
+
+    assert not paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), resume=True
+    )
+    assert not (run_dir / "final_paper.pdf").exists()
+
+
+@pytest.mark.parametrize("use_plotting", [False, True])
+def test_kill_after_the_literature_commit_keeps_outline_json(
+    fake_agents, paper_dirs, monkeypatch, use_plotting
+):
+    run_dir, template_dir = paper_dirs
+
+    def kill(run):
+        raise fake_agents.SimulatedKill("killed after the literature commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(paper_writer, "_publish_literature", kill)
+        with pytest.raises(fake_agents.SimulatedKill):
+            paper_writer.write_single_paper(
+                str(run_dir), str(template_dir), use_plotting=use_plotting
+            )
+    outline = (run_dir / "outline.json").read_bytes()
+    first_run = Counter(fake_agents.counts)
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=use_plotting, resume=True
+    )
+
+    assert fake_agents.counts - first_run == Counter(
+        SectionWritingAgent=1, ContentRefinementAgent=1
+    )
+    assert (run_dir / "outline.json").read_bytes() == outline
 
 
 def test_plotting_shim_keeps_the_old_positional_order(monkeypatch):

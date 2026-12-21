@@ -252,9 +252,19 @@ import pytest
 from methods import paper_writer
 
 
+class SimulatedKill(BaseException):
+    pass
+
+
 @pytest.fixture
 def fake_agents(monkeypatch):
-    agents = SimpleNamespace(counts=Counter(), raise_on={})
+    agents = SimpleNamespace(
+        counts=Counter(),
+        raise_on={},
+        kill_on={},
+        broken_draft_on=None,
+        SimulatedKill=SimulatedKill,
+    )
     lock = threading.Lock()
 
     def record(name):
@@ -263,6 +273,9 @@ def fake_agents(monkeypatch):
             call_number = agents.counts[name]
         if agents.raise_on.get(name) == call_number:
             raise RuntimeError(f"{name} failed on call {call_number}")
+        if agents.kill_on.get(name) == call_number:
+            raise SimulatedKill(f"{name} killed on call {call_number}")
+        return call_number
 
     class OutlineAgent:
         def __init__(self, model_name="gemini-3.1-pro-preview", cutoff_date="2024-10"):
@@ -354,8 +367,10 @@ def fake_agents(monkeypatch):
             self.template_path = Path(template_path)
 
         def run(self, output_path):
-            record("SectionWritingAgent")
+            call_number = record("SectionWritingAgent")
             draft = self.template_path.read_text() + "Sections.\n"
+            if call_number == agents.broken_draft_on:
+                draft += "\\undefined\n"
             Path(output_path).write_text(draft)
             return draft
 
@@ -373,6 +388,10 @@ def fake_agents(monkeypatch):
 
         def run(self, texfile_path):
             record("ContentRefinementAgent")
+            draft = Path(texfile_path).read_text()
+            if "\\undefined" in draft:
+                return " >> Error: Initial PDF 'draft.pdf' failed to compile. Cannot review."
+            (self.work_dir / "final_refined_paper.tex").write_text(draft)
             pdf_path = self.work_dir / "final_refined_paper.pdf"
             pdf_path.write_bytes(b"%PDF-1.4")
             return str(pdf_path)

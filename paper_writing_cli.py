@@ -86,8 +86,17 @@ def main():
         default=3,
         help="Maximum rounds of self-correction in the plotting agent.",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Reuse the stages a previous run in --output_dir completed with the same inputs and settings. --research_cutoff defaults to the current month, so pass the first run's value when resuming in a later month or every stage reruns.",
+    )
 
     args = parser.parse_args()
+    if args.resume and not args.output_dir:
+        parser.error(
+            "--resume requires --output_dir, the directory of the run to resume."
+        )
 
     if args.research_cutoff is None:
         args.research_cutoff = datetime.now().strftime("%Y-%m")
@@ -160,6 +169,7 @@ def main():
         plotting_model_name=args.plotting_model_name,
         image_model_name=args.image_model_name,
         plotting_max_critic_rounds=args.plotting_max_critic_rounds,
+        resume=args.resume,
     )
 
 

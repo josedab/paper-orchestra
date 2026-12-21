@@ -27,6 +27,7 @@ from methods.agents.literature_review_agent import HybridLiteratureAgent
 from methods.agents.plotting_agent import PlottingAgent
 from methods.agents.section_writing_agent import SectionWritingAgent
 from methods.agents.content_refinement_agent import ContentRefinementAgent
+from methods.stage_journal import Stage, StageJournal
 
 from utils.common_utils import (
     create_log_folder,
@@ -38,6 +39,7 @@ class _PaperRun:
     base_dir: str
     latex_template_dir: str
     materials_dir: str
+    user_figures_dir: str
     idea_file_path: str
     experimental_log_file_path: str
     latex_writeup_dir: str
@@ -45,12 +47,15 @@ class _PaperRun:
     guidelines_path: str
     figures_dir: str
     figures_info_path: str
+    outline_v0_path: str
     outline_file_path: str
     literature_agent_output_dir: str
+    outline_v1_path: str
     citation_map_path: str
     plotting_results_path: str
     raw_draft_tex_path: str
     content_refinement_workdir: str
+    refined_pdf_path: str
     final_pdf_path: str
     writer_model_name: str
     reflection_model_name: str
@@ -61,14 +66,102 @@ class _PaperRun:
     plotting_max_critic_rounds: int
 
 
+def _stages(run: _PaperRun):
+    template_path = osp.join(run.latex_template_dir, "template.tex")
+    guidelines_path = osp.join(run.latex_template_dir, "guidelines.md")
+    context = {
+        "idea": run.idea_file_path,
+        "experimental_log": run.experimental_log_file_path,
+        "template": template_path,
+        "guidelines": guidelines_path,
+    }
+    writer_settings = {
+        "writer_model_name": run.writer_model_name,
+        "research_cutoff": run.research_cutoff,
+    }
+    if run.use_plotting:
+        figure_inputs, figure_stages = {}, ("plotting",)
+    else:
+        figure_inputs, figure_stages = {"figures": run.user_figures_dir}, ()
+
+    stages = (
+        Stage(
+            name="outline",
+            version="1",
+            inputs=context,
+            settings=writer_settings,
+            outputs=("outline_v0.json",),
+        ),
+        Stage(
+            name="literature",
+            version="1",
+            inputs=context,
+            settings=writer_settings,
+            outputs=(
+                "literature_agent_output/updated_template.tex",
+                "literature_agent_output/references.bib",
+                "literature_agent_output/citation_map.json",
+                "literature_agent_output/outline_v1.json",
+            ),
+            after=("outline",),
+        ),
+        Stage(
+            name="plotting",
+            version="1",
+            inputs={
+                name: osp.join(run.materials_dir, name)
+                for name in sorted(os.listdir(run.materials_dir))
+                if name.endswith(".md")
+            },
+            settings={
+                "plotting_model_name": run.plotting_model_name,
+                "image_model_name": run.image_model_name,
+                "plotting_max_critic_rounds": run.plotting_max_critic_rounds,
+            },
+            outputs=("plotting_results.json", "figures"),
+            after=("outline",),
+        ),
+        Stage(
+            name="sections",
+            version="1",
+            inputs={
+                "idea": run.idea_file_path,
+                "experimental_log": run.experimental_log_file_path,
+                "guidelines": guidelines_path,
+                **figure_inputs,
+            },
+            settings={"writer_model_name": run.writer_model_name},
+            outputs=("latex_writeup/raw_draft_paper.tex",),
+            after=("literature", *figure_stages),
+        ),
+        Stage(
+            name="refinement",
+            version="1",
+            inputs={
+                "experimental_log": run.experimental_log_file_path,
+                "latex_template_dir": run.latex_template_dir,
+                **figure_inputs,
+            },
+            settings={"reflection_model_name": run.reflection_model_name},
+            outputs=(
+                "content_refinement_workdir/final_refined_paper.pdf",
+                "content_refinement_workdir/final_refined_paper.tex",
+            ),
+            after=("sections", "literature", *figure_stages),
+        ),
+    )
+    return {stage.name: stage for stage in stages}
+
+
 def _run_outline(run: _PaperRun):
     OutlineAgent(model_name=run.writer_model_name, cutoff_date=run.research_cutoff).run(
         idea_file=run.idea_file_path,
         experimental_log_file=run.experimental_log_file_path,
         latex_template_file=run.latex_template_path,
         conference_guidelines_file=run.guidelines_path,
-        output_filepath=run.outline_file_path,
+        output_filepath=run.outline_v0_path,
     )
+    shutil.copy(run.outline_v0_path, run.outline_file_path)
 
 
 def _run_literature(run: _PaperRun):
@@ -81,24 +174,28 @@ def _run_literature(run: _PaperRun):
         model_name=run.writer_model_name,
         max_workers=3,
     ).run(
-        outline_path=run.outline_file_path,
+        outline_path=run.outline_v0_path,
         cutoff_date=run.research_cutoff,
     )
+    shutil.copy(run.outline_v1_path, run.outline_file_path)
 
 
 def _run_plotting(run: _PaperRun):
-    return PlottingAgent(
+    PlottingAgent(
         model_name=run.plotting_model_name,
         image_model_name=run.image_model_name,
         max_critic_rounds=run.plotting_max_critic_rounds,
     ).run(
-        outline_json_path=run.outline_file_path,
+        outline_json_path=run.outline_v0_path,
         raw_materials_dir=run.materials_dir,
         output_filepath=run.plotting_results_path,
     )
 
 
-def _publish_figures(run: _PaperRun, plot_results):
+def _publish_figures(run: _PaperRun):
+    with open(run.plotting_results_path) as f:
+        plot_results = json.load(f)
+
     figures_info = []
     for plot_obj in plot_results:
         if "image_path" in plot_obj:
@@ -120,10 +217,6 @@ def _publish_figures(run: _PaperRun, plot_results):
 
 def _publish_literature(run: _PaperRun):
     shutil.copy(
-        osp.join(run.literature_agent_output_dir, "outline_v1.json"),
-        run.outline_file_path,
-    )
-    shutil.copy(
         osp.join(run.literature_agent_output_dir, "updated_template.tex"),
         run.latex_template_path,
     )
@@ -135,7 +228,7 @@ def _publish_literature(run: _PaperRun):
 
 def _run_sections(run: _PaperRun):
     SectionWritingAgent(
-        outline_path=run.outline_file_path,
+        outline_path=run.outline_v1_path,
         template_path=run.latex_template_path,
         idea_path=run.idea_file_path,
         experimental_log_path=run.experimental_log_file_path,
@@ -154,7 +247,7 @@ def _run_refinement(run: _PaperRun):
         run.latex_writeup_dir, run.content_refinement_workdir, dirs_exist_ok=True
     )
 
-    return ContentRefinementAgent(
+    refined_pdf_path = ContentRefinementAgent(
         experimental_log_path=run.experimental_log_file_path,
         citation_map_path=run.citation_map_path,
         guidelines_path=run.guidelines_path,
@@ -162,6 +255,11 @@ def _run_refinement(run: _PaperRun):
         max_reflections=3,
         work_dir=run.content_refinement_workdir,
     ).run(texfile_path=run.raw_draft_tex_path)
+    if not osp.exists(refined_pdf_path):
+        os.remove(run.raw_draft_tex_path)
+        raise RuntimeError(
+            f"Content Refinement Agent failed to produce final PDF at {refined_pdf_path}!"
+        )
 
 
 def write_single_paper(
@@ -177,6 +275,7 @@ def write_single_paper(
     plotting_model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     plotting_max_critic_rounds: int = 3,
+    resume: bool = False,
 ):
     time_log = {"Start_Time_Absolute": time.time()}
 
@@ -184,10 +283,12 @@ def write_single_paper(
     latex_writeup_dir = osp.join(base_dir, "latex_writeup")
     figures_dir = osp.join(latex_writeup_dir, "figures")
     literature_agent_output_dir = osp.join(base_dir, "literature_agent_output")
+    content_refinement_workdir = osp.join(base_dir, "content_refinement_workdir")
     run = _PaperRun(
         base_dir=base_dir,
         latex_template_dir=latex_template_dir,
         materials_dir=materials_dir,
+        user_figures_dir=osp.join(materials_dir, "figures"),
         idea_file_path=osp.join(materials_dir, idea_filename),
         experimental_log_file_path=osp.join(materials_dir, experimental_log_filename),
         latex_writeup_dir=latex_writeup_dir,
@@ -195,12 +296,17 @@ def write_single_paper(
         guidelines_path=osp.join(latex_writeup_dir, "guidelines.md"),
         figures_dir=figures_dir,
         figures_info_path=osp.join(figures_dir, "info.json"),
+        outline_v0_path=osp.join(base_dir, "outline_v0.json"),
         outline_file_path=osp.join(base_dir, "outline.json"),
         literature_agent_output_dir=literature_agent_output_dir,
+        outline_v1_path=osp.join(literature_agent_output_dir, "outline_v1.json"),
         citation_map_path=osp.join(literature_agent_output_dir, "citation_map.json"),
         plotting_results_path=osp.join(base_dir, "plotting_results.json"),
         raw_draft_tex_path=osp.join(latex_writeup_dir, "raw_draft_paper.tex"),
-        content_refinement_workdir=osp.join(base_dir, "content_refinement_workdir"),
+        content_refinement_workdir=content_refinement_workdir,
+        refined_pdf_path=osp.join(
+            content_refinement_workdir, "final_refined_paper.pdf"
+        ),
         final_pdf_path=osp.join(base_dir, "final_paper.pdf"),
         writer_model_name=writer_model_name,
         reflection_model_name=reflection_model_name,
@@ -211,16 +317,16 @@ def write_single_paper(
         plotting_max_critic_rounds=plotting_max_critic_rounds,
     )
 
-    if osp.exists(run.latex_writeup_dir):
+    journal = StageJournal(run.base_dir, resume=resume)
+    if not resume and osp.exists(run.latex_writeup_dir):
         shutil.rmtree(run.latex_writeup_dir)
     if osp.exists(run.final_pdf_path):
         os.remove(run.final_pdf_path)
 
-    user_figures_dir = osp.join(run.materials_dir, "figures")
     if run.use_plotting:
         os.makedirs(run.figures_dir, exist_ok=True)
-    elif osp.exists(user_figures_dir):
-        shutil.copytree(user_figures_dir, run.figures_dir, dirs_exist_ok=True)
+    elif osp.exists(run.user_figures_dir):
+        shutil.copytree(run.user_figures_dir, run.figures_dir, dirs_exist_ok=True)
 
     max_n_tries = 3
     for cur_try in range(max_n_tries):
@@ -245,61 +351,61 @@ def write_single_paper(
             assert osp.exists(
                 run.experimental_log_file_path
             ), f"No experimental log file detected at '{run.experimental_log_file_path}'!"
+            stages = _stages(run)
 
             started = time.time()
-            _run_outline(run)
-            time_log["OutlineAgent"] = time.time() - started
+            if journal.run(stages["outline"], lambda: _run_outline(run)):
+                time_log["OutlineAgent"] = time.time() - started
 
             if run.use_plotting:
 
                 def run_literature_agent():
                     print("[DEBUG] Starting run_literature_agent")
-                    _run_literature(run)
+                    ran = journal.run(
+                        stages["literature"], lambda: _run_literature(run)
+                    )
                     print("[DEBUG] Finished run_literature_agent")
+                    return ran
 
                 def run_plotting_agent():
                     print("[DEBUG] Starting run_plotting_agent")
-                    plot_results = _run_plotting(run)
+                    ran = journal.run(stages["plotting"], lambda: _run_plotting(run))
                     print("[DEBUG] Finished run_plotting_agent")
-                    return plot_results
+                    return ran
 
                 started = time.time()
                 with ThreadPoolExecutor(max_workers=2) as executor:
                     future_lit = executor.submit(run_literature_agent)
                     future_plot = executor.submit(run_plotting_agent)
 
-                    future_lit.result()
-                    plot_results = future_plot.result()
-                time_log["Parallel_Lit_and_Plot"] = time.time() - started
+                    literature_ran = future_lit.result()
+                    plotting_ran = future_plot.result()
+                if literature_ran or plotting_ran:
+                    time_log["Parallel_Lit_and_Plot"] = time.time() - started
 
-                _publish_figures(run, plot_results)
+                _publish_figures(run)
             else:
-                _run_literature(run)
+                journal.run(stages["literature"], lambda: _run_literature(run))
             _publish_literature(run)
 
             started = time.time()
-            _run_sections(run)
-            time_log["SectionWritingAgent"] = time.time() - started
+            if journal.run(stages["sections"], lambda: _run_sections(run)):
+                time_log["SectionWritingAgent"] = time.time() - started
 
             started = time.time()
-            refined_pdf_path = _run_refinement(run)
-            time_log["ContentRefinementAgent"] = time.time() - started
+            if journal.run(stages["refinement"], lambda: _run_refinement(run)):
+                time_log["ContentRefinementAgent"] = time.time() - started
             time_log["Total_Time_Span"] = time.time() - time_log["Start_Time_Absolute"]
 
             if run.use_plotting:
                 with open(osp.join(run.base_dir, "time_breakdown.json"), "w") as f:
                     json.dump(time_log, f, indent=4)
 
-            assert osp.exists(
-                refined_pdf_path
-            ), f"Content Refinement Agent failed to produce final PDF at {refined_pdf_path}!"
-
             print(
-                f" >> Copying final PDF from  {refined_pdf_path} to {run.final_pdf_path}...\n"
+                f" >> Copying final PDF from  {run.refined_pdf_path} to {run.final_pdf_path}...\n"
             )
-            shutil.copy(refined_pdf_path, run.final_pdf_path)
+            shutil.copy(run.refined_pdf_path, run.final_pdf_path)
             print(" >> Final PDF saved to:\n", run.final_pdf_path)
-
             return True
 
         except Exception:

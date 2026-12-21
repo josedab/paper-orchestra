@@ -70,11 +70,22 @@ python paper_writing_cli.py \
   --use_plotting true
 ```
 
+To resume an interrupted run, rerun the same command with `--resume`:
+```bash
+python paper_writing_cli.py \
+  --raw_materials_dir /path_to_your_raw_materials/ \
+  --latex_template_dir /path_to_your_latex_template/ \
+  --output_dir /path_to_your_output_folder/ \
+  --use_plotting true \
+  --resume
+```
+
 ### Key Arguments
 *   `--raw_materials_dir`: (Required) Directory containing the raw materials (e.g., idea and experimental log).
 *   `--latex_template_dir`: (Required) Directory containing the LaTeX template (e.g., `templates/cvpr2025`).
 *   `--output_dir`: Directory to output the generated paper. If not specified, an automatic folder with a timestamp is created.
 *   `--use_plotting`: Enable the plotting agent workflow to generate figures from code (Default: `False`).
+*   `--resume`: Reuse the stages that a previous run in `--output_dir` completed. A stage whose inputs or settings changed runs again, along with the stages that depend on it. Requires `--output_dir`. `--research_cutoff` defaults to the current month, so pass the first run's value when resuming in a later month or every stage reruns.
 *   `--writer_model_name`: LLM for writer and literature agents.
 *   `--reflection_model_name`: LLM for reflection agents.
 *   `--plotting_model_name`: LLM for the plotting agent.
