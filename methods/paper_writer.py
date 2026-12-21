@@ -303,6 +303,10 @@ def _run_refinement(run: _PaperRun):
     shutil.copytree(
         run.latex_writeup_dir, run.content_refinement_workdir, dirs_exist_ok=True
     )
+    for name in ("initial_draft.log", "initial_draft.pdf"):
+        path = osp.join(run.content_refinement_workdir, name)
+        if osp.exists(path):
+            os.remove(path)
 
     refined_pdf_path = ContentRefinementAgent(
         experimental_log_path=run.experimental_log_file_path,

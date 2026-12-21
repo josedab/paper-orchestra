@@ -66,6 +66,21 @@ def test_refinement_without_a_toolchain_keeps_the_draft(fake_agents, paper_dirs)
     assert fake_agents.counts["ContentRefinementAgent"] == 2
 
 
+def test_compile_log_shipped_by_the_template_never_deletes_the_draft(
+    fake_agents, paper_dirs
+):
+    run_dir, template_dir = paper_dirs
+    (template_dir / "initial_draft.log").write_text(
+        "!  ==> Fatal error occurred, no output PDF file produced!\n"
+    )
+    fake_agents.no_toolchain_on = 1
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert fake_agents.counts["SectionWritingAgent"] == 1
+    assert fake_agents.counts["ContentRefinementAgent"] == 2
+
+
 @pytest.mark.parametrize("path_type", [str, Path])
 def test_template_draft_never_replaces_the_section_draft(
     fake_agents, paper_dirs, path_type
