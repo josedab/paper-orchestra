@@ -14,7 +14,6 @@
 
 import re
 import os
-import requests
 import json
 import time
 import os.path as osp
@@ -28,6 +27,7 @@ from threading import Lock
 from utils.pdf_utils import get_paper_references_from_pdf, load_paper
 from utils.common_utils import create_log_folder
 from utils.content_parsing_utils import extract_paper_title_from_citation
+from utils.scholar_utils import S2_API_KEY, s2_search
 from utils import llm
 
 from dotenv import load_dotenv  # type: ignore
@@ -36,9 +36,6 @@ dot_file = os.path.join(os.path.dirname(__file__), "../.env")
 load_dotenv(dot_file)
 
 DATASET_DIR = os.path.join(os.path.dirname(__file__), "../datasets")
-
-S2_API_KEY = os.getenv("SEMANTIC_SCHOLAR_API_KEY")
-print(f"Semantic Scholar API key: {'Set' if S2_API_KEY else 'Not Set'}")
 
 PRIORITY_PROMPT = """You are an expert academic reviewer. Read the following paper text and analyze its references.
 Your goal is to categorize the provided references into two priorities:
@@ -78,8 +75,6 @@ class ReferenceF1V1Evaluator:
         log_folder: str = None,
         model_name: str = "gemini-3.1-pro-preview",
     ):
-        # Semantic Scholar API endpoint
-        self.S2_SEARCH_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
         self.headers = {"X-API-KEY": api_key} if api_key else {}
         self.model_name = model_name
 
@@ -115,29 +110,17 @@ class ReferenceF1V1Evaluator:
         if not paper_title:
             return None
 
-        params = {"query": paper_title, "limit": 1, "fields": "paperId,title"}
-
-        try:
-            response = requests.get(
-                self.S2_SEARCH_URL, headers=self.headers, params=params, timeout=20
-            )
-
-            if response.status_code == 200:
-                data = response.json()
-                if data["total"] > 0 and data["data"]:
-                    return {
-                        "fetched_paper_id": data["data"][0]["paperId"],
-                        "fetched_paper_title": data["data"][0]["title"],
-                    }
-            elif response.status_code == 429:
-                print("Rate limit hit. Sleeping for 2 seconds...")
-                time.sleep(2)
-                return self._fetch_paper_id(paper_title)
-
-        except Exception as e:
-            print(f"Error fetching ID for ref: {paper_title}... -> {e}")
-
-        return None
+        papers, _ = s2_search(
+            {"query": paper_title, "limit": 1, "fields": "paperId,title"},
+            headers=self.headers,
+            timeout=20,
+        )
+        if not papers:
+            return None
+        return {
+            "fetched_paper_id": papers[0]["paperId"],
+            "fetched_paper_title": papers[0]["title"],
+        }
 
     def _get_ids_for_ref_list(self, ref_list: List[str], filler: str = "-1"):
         """

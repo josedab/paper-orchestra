@@ -87,9 +87,6 @@ def test_identical_references_found_on_both_sides_score_a_full_match(
     assert cached_ids(tmp_path) == ["idA"]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="citation F1 reads a Scholar 503 as a missing paper"
-)
 @pytest.mark.parametrize(
     "replies, cache",
     [([503], None), ([FOUND, 503], ["idA"])],
@@ -110,9 +107,6 @@ def test_a_semantic_scholar_outage_fails_the_evaluation(
         assert cached_ids(tmp_path) == cache
 
 
-@pytest.mark.xfail(
-    strict=True, reason="citation F1 reads a Scholar error object as a missing paper"
-)
 def test_a_semantic_scholar_error_object_fails_the_evaluation(
     scholar, citation_steps, tmp_path
 ):
@@ -125,9 +119,6 @@ def test_a_semantic_scholar_error_object_fails_the_evaluation(
     assert not (tmp_path / "ground_truth.json").exists()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="citation F1 retries a 429 every 2 s without a bound"
-)
 def test_a_429_storm_that_asks_for_minutes_stops_at_once(
     scholar, citation_steps, tmp_path
 ):
@@ -140,7 +131,6 @@ def test_a_429_storm_that_asks_for_minutes_stops_at_once(
     assert not (tmp_path / "ground_truth.json").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="citation F1 ignores Retry-After and sleeps 2 s")
 def test_429s_recover_after_the_wait_semantic_scholar_asks_for(
     scholar, citation_steps, tmp_path
 ):
