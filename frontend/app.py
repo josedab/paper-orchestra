@@ -242,7 +242,7 @@ def render_gallery_tab():
             image_path = os.path.join(
                 st.session_state.run_directory, figure.get("image_path", "")
             )
-            if os.path.exists(image_path):
+            if os.path.isfile(image_path):
                 st.markdown(f"**{figure.get('title', 'Figure')}**")
                 st.image(image_path, caption=figure.get("caption", ""))
                 st.markdown("<hr>", unsafe_allow_html=True)

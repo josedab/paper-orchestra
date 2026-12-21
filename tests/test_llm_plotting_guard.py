@@ -5,6 +5,7 @@ import pytest
 from methods.agents import plotting_agent
 from methods.agents.plotting_agent import PlottingAgent, process_single_figure
 from utils import llm
+from utils.plot_sandbox import RenderResult
 
 pytestmark = pytest.mark.usefixtures("hermetic")
 MODEL_STEPS = (
@@ -26,7 +27,7 @@ def model_steps(monkeypatch):
             called.append((name, kwargs["task_name"]))
             return {
                 "critique_and_revise_figure": ("Final.", "No changes needed."),
-                "generate_figure_visuals": "aW1hZ2U=",
+                "generate_figure_visuals": RenderResult(base64_image="aW1hZ2U="),
             }.get(name, f"{name} output")
 
         return run
