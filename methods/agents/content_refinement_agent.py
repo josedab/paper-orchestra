@@ -240,7 +240,6 @@ Respond in JSON format with the following structure:
         return _normalized_formatting_review(formatting_review)
 
     def _extract_scores(self, review: dict) -> dict:
-        """Extracts the valid numerical scores from the review for comparison."""
         return {
             axis: score
             for axis in REVIEW_AXES
