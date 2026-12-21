@@ -383,6 +383,8 @@ def fake_agents(monkeypatch):
             return draft
 
     class ContentRefinementAgent:
+        outcome = StageOutcome()
+
         def __init__(
             self,
             experimental_log_path,

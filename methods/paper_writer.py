@@ -339,20 +339,22 @@ def _run_refinement(run: _PaperRun):
         if osp.exists(path):
             os.remove(path)
 
-    refined_pdf_path = ContentRefinementAgent(
+    agent = ContentRefinementAgent(
         experimental_log_path=run.experimental_log_file_path,
         citation_map_path=run.citation_map_path,
         guidelines_path=run.guidelines_path,
         model_name=run.reflection_model_name,
         max_reflections=3,
         work_dir=run.content_refinement_workdir,
-    ).run(texfile_path=run.raw_draft_tex_path)
+    )
+    refined_pdf_path = agent.run(texfile_path=run.raw_draft_tex_path)
     if not osp.exists(refined_pdf_path):
         if _draft_does_not_compile(run):
             os.remove(run.raw_draft_tex_path)
         raise RuntimeError(
             f"Content Refinement Agent failed to produce final PDF at {refined_pdf_path}!"
         )
+    return agent.outcome.to_json()
 
 
 def _draft_does_not_compile(run: _PaperRun):

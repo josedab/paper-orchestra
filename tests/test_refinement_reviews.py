@@ -61,7 +61,6 @@ def run_refinement(tmp_path, monkeypatch, reviews, failures={}, replies={}):
     return agent
 
 
-@pytest.mark.xfail(strict=True, reason="a failed review scores zero and can win")
 @pytest.mark.parametrize(
     "reviews, outcomes",
     [
@@ -93,7 +92,6 @@ def test_a_failed_review_never_accepts_a_revision(
     }
 
 
-@pytest.mark.xfail(strict=True, reason="refinement swallows a ConfigError")
 @pytest.mark.parametrize(
     "failing_call", ["review", "refinement", "formatting_review", "formatting_fix"]
 )
@@ -111,7 +109,6 @@ def test_a_config_error_reaches_the_caller(tmp_path, monkeypatch, failing_call):
         )
 
 
-@pytest.mark.xfail(strict=True, reason="a failed formatting review reads as no issues")
 def test_a_failed_formatting_review_is_not_read_as_no_issues(
     tmp_path, monkeypatch, capsys
 ):
@@ -126,7 +123,6 @@ def test_a_failed_formatting_review_is_not_read_as_no_issues(
     assert agent.outcome.details["reviews_failed"] == 1
 
 
-@pytest.mark.xfail(strict=True, reason="a missing input reads as empty text")
 def test_a_missing_input_file_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(
         content_refinement_agent, "compile_latex", lambda cwd, pdf, name: None
