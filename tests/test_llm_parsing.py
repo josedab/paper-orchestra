@@ -36,8 +36,10 @@ def test_parse_json(response, parsed):
             "\\begin{abstract}x\\end{abstract}",
         ),
         ("```latex\na\n```\n```latex\nb\n```", "a"),
-        ("  \\section{Bare}  ", "  \\section{Bare}  "),
-        ("```latex\nunclosed", "```latex\nunclosed"),
+        ("  \\section{Bare}  ", None),
+        ("I'm sorry, but I can't help with that.", None),
+        ("```latex\nunclosed", None),
+        ("```latex\n  \n```", None),
     ],
 )
 def test_parse_latex(response, latex):
@@ -57,13 +59,14 @@ def test_parse_latex(response, latex):
             '{"json": {"error": "Invalid JSON format returned"}, "latex": "x"}',
             " >> Error: Failed to parse JSON worklog from response.\n",
         ),
-        (
-            "no fences",
-            '{"json": null, "latex": null}',
-            " >> Warning: No ```latex``` block found.\n",
-        ),
+        ("```latex\nx\n```", '{"json": null, "latex": "x"}', ""),
+        ("no fences", None, ""),
+        ('```json\n{"step": 1}\n```\n```latex\n\\section{A}', None, ""),
+        ('```json\n{"step": 1}\n```\n```latex\n\n```', None, ""),
     ],
 )
-def test_parse_json_and_latex_returns_a_json_string(capsys, response, result, printed):
+def test_parse_json_and_latex_needs_a_closed_latex_fence(
+    capsys, response, result, printed
+):
     assert llm.parse_json_and_latex(response) == result
     assert capsys.readouterr().out == printed

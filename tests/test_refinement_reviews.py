@@ -6,6 +6,7 @@ from autoraters import agent_review
 from methods.agents import content_refinement_agent
 from methods.agents.content_refinement_agent import ContentRefinementAgent
 from utils import llm
+from utils.llm import _core
 
 pytestmark = pytest.mark.usefixtures("hermetic", "fake_tex")
 DRAFT = "\\documentclass{article}\\begin{document}draft\\end{document}"
@@ -343,6 +344,48 @@ def test_a_failed_baseline_review_still_writes_an_empty_content_worklog(
 
     worklog = tmp_path / "work" / "content_refinement_worklog.json"
     assert json.loads(worklog.read_text()) == {}
+
+
+def test_a_format_fix_without_a_closed_fence_is_sent_again(tmp_path, monkeypatch):
+    layout_only = DRAFT.replace("draft", "\\noindent draft")
+    replies = [f"```latex\n{layout_only}", f"```latex\n{layout_only}\n```"]
+    sent = []
+
+    class Provider:
+        def complete(self, model, request):
+            sent.append(request)
+            return replies[len(sent) - 1]
+
+    entry = _core.ProviderEntry(frozenset(), lambda: Provider)
+    monkeypatch.setitem(_core.PROVIDERS, "gemini", entry)
+    monkeypatch.setattr(_core, "_instances", {})
+    for name, stub in {
+        "pdf_to_grid_images": lambda pdf, output_dir: [],
+        "load_paper": lambda pdf_path: "paper text",
+        "perform_review_agentreview": lambda text, model_name: GOOD,
+    }.items():
+        monkeypatch.setattr(content_refinement_agent, name, stub)
+    for name in ("log.md", "guidelines.md"):
+        (tmp_path / name).write_text(name)
+    (tmp_path / "citation_map.json").write_text("{}")
+    (tmp_path / "draft.tex").write_text(DRAFT)
+    agent = ContentRefinementAgent(
+        str(tmp_path / "log.md"),
+        str(tmp_path / "citation_map.json"),
+        str(tmp_path / "guidelines.md"),
+        max_reflections=0,
+        work_dir=str(tmp_path / "work"),
+    )
+    agent._get_formatting_review = lambda pdf_path, label: {
+        "figure_and_tables": {
+            "Figure 1": {"detected_issue": "too wide", "suggested_fix": "scale"}
+        }
+    }
+
+    agent.run(str(tmp_path / "draft.tex"))
+
+    assert len(sent) == 2
+    assert agent.current_tex == layout_only
 
 
 def test_a_missing_input_file_raises(tmp_path):

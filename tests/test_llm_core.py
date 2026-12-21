@@ -293,6 +293,26 @@ def test_unparseable_reply_is_resent_even_when_it_contains_a_permanent_marker(
     assert sleeps == []
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I'm sorry, but I can't help with that request.",
+        "```latex\n\\section{Intro}\nThe method keeps",
+        "```latex\n```",
+    ],
+    ids=["refusal", "unclosed_fence", "empty_fence"],
+)
+def test_a_latex_reply_without_a_closed_fence_is_sent_again(monkeypatch, reply):
+    provider = fake_provider(
+        monkeypatch, replies=[reply, "```latex\n\\section{Intro}\n```"]
+    )
+    assert (
+        llm.generate("gemini:m", "Write the introduction.", parse=llm.parse_latex)
+        == "\\section{Intro}"
+    )
+    assert len(provider.requests) == 2
+
+
 def test_retry_after_raises_the_delay_floor(monkeypatch, sleeps):
     fake_provider(
         monkeypatch,
