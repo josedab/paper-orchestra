@@ -242,3 +242,103 @@ def test_a_failed_sxs_pair_leaves_the_rest_of_the_batch(monkeypatch, tmp_path, b
     results = json.loads(ratings.read_text())
     assert sorted(results) == ["_summary_stats", "good"]
     assert results["_summary_stats"]["total_valid_evals"] == 1
+
+
+QUEUED_BATCHES = {
+    "lit_review": (
+        1,
+        lambda papers: lit_review_quality.perform_batch_rating(
+            {
+                folder.name: str(folder / "latex_writeup" / "final_paper.pdf")
+                for folder in papers.iterdir()
+            },
+            str(papers.parent / "ratings.json"),
+            max_workers=1,
+        ),
+    ),
+    "gt_citations": (
+        1,
+        lambda papers: citation_f1.generate_gt_citations_batch(
+            str(papers),
+            "raw_materials",
+            max_workers=1,
+            evaluator_log_folder=str(papers.parent),
+        ),
+    ),
+    "citation_f1": (
+        1,
+        lambda papers: citation_f1.review_citation_f1_batch(str(papers), max_workers=1),
+    ),
+    "sxs_paper": (
+        3,
+        lambda papers: sxs_paper_quality.perform_sxs_paper_quality_batch(
+            str(papers),
+            str(papers),
+            "latex_writeup/final_paper.pdf",
+            "latex_writeup/final_paper.pdf",
+            "ours",
+            "theirs",
+            output_folder=str(papers.parent / "sxs"),
+        ),
+    ),
+    "sxs_lit_review": (
+        3,
+        lambda papers: sxs_lit_review_quality.perform_sxs_lit_review_batch(
+            str(papers),
+            str(papers),
+            "latex_writeup/final_paper.pdf",
+            "latex_writeup/final_paper.pdf",
+            "ours",
+            "theirs",
+            output_folder=str(papers.parent / "sxs"),
+        ),
+    ),
+}
+
+
+RUNS_THE_QUEUE = pytest.mark.xfail(
+    strict=True, reason="a ConfigError leaves the queued papers running"
+)
+
+
+@pytest.mark.parametrize(
+    "batch",
+    [
+        pytest.param("lit_review", marks=RUNS_THE_QUEUE),
+        "gt_citations",
+        "citation_f1",
+        pytest.param("sxs_paper", marks=RUNS_THE_QUEUE),
+        pytest.param("sxs_lit_review", marks=RUNS_THE_QUEUE),
+    ],
+)
+def test_a_config_error_cancels_the_queued_papers(
+    monkeypatch, tmp_path, misconfigured_calls, batch
+):
+    monkeypatch.setattr(llm, "generate", misconfigured_calls.call)
+    monkeypatch.setattr(
+        citation_f1, "get_paper_references_from_pdf", misconfigured_calls.call
+    )
+    monkeypatch.setattr(
+        sxs_lit_review_quality, "load_paper", lambda path, min_size: "paper text"
+    )
+    monkeypatch.setattr(citation_f1, "tqdm", lambda iterable, **kwargs: iterable)
+    monkeypatch.setattr(
+        lit_review_quality,
+        "tqdm",
+        SimpleNamespace(tqdm=lambda iterable, **kwargs: iterable),
+    )
+    papers = tmp_path / "papers"
+    for index in range(12):
+        for name in (
+            f"paper{index}.pdf",
+            "raw_materials/original_paper.pdf",
+            "latex_writeup/final_paper.pdf",
+        ):
+            (papers / f"paper{index}" / name).parent.mkdir(parents=True, exist_ok=True)
+            (papers / f"paper{index}" / name).write_bytes(b"%PDF-1.4")
+    workers, run_batch = QUEUED_BATCHES[batch]
+
+    with pytest.raises(llm.ConfigError):
+        run_batch(papers)
+
+    assert misconfigured_calls.count <= workers + 1

@@ -212,3 +212,25 @@ def test_a_caption_failure_keeps_the_figure_record_and_its_critic_rounds(
     [record] = json.loads((tmp_path / "plots" / "plotting_results.json").read_text())
     assert record["caption_error"] == "RuntimeError: caption model unavailable"
     assert "image_path" not in record
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a ConfigError leaves the queued figures running"
+)
+def test_a_config_error_cancels_the_queued_figures(
+    tmp_path, model_steps, monkeypatch, misconfigured_calls
+):
+    monkeypatch.setattr(
+        plotting_agent, "retrieve_few_shot_examples", misconfigured_calls.call
+    )
+
+    with pytest.raises(llm.ConfigError):
+        plot(
+            tmp_path,
+            [
+                {"figure_id": f"Figure {index}", "plot_type": "plot"}
+                for index in range(12)
+            ],
+        )
+
+    assert misconfigured_calls.count <= 5 + 1

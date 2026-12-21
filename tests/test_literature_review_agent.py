@@ -159,3 +159,26 @@ def test_a_discovery_reply_without_a_candidates_list_is_a_failed_search_task(
     assert len(calls) == 3
     assert agent.outcome.details["search_tasks_failed"] == 1
     assert agent.outcome.degraded == ("failed search tasks: 1 of 3",)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a ConfigError leaves the queued searches running"
+)
+def test_a_config_error_in_discovery_cancels_the_queued_searches(
+    paper, tmp_path, monkeypatch, misconfigured_calls
+):
+    tasks = [
+        {"section": "Introduction", "focus": f"topic {index}", "context": ""}
+        for index in range(30)
+    ]
+    monkeypatch.setattr(
+        HybridLiteratureAgent, "_collect_search_tasks", lambda agent, outline: tasks
+    )
+    monkeypatch.setattr(
+        literature_review_agent.llm, "generate", misconfigured_calls.call
+    )
+
+    with pytest.raises(llm.ConfigError):
+        literature_agent(paper, tmp_path).run(paper.outline, "2024-11")
+
+    assert misconfigured_calls.count <= 10 + 1

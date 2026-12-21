@@ -487,3 +487,33 @@ def fake_s2(hermetic, monkeypatch):
     monkeypatch.setattr(scholar_utils.requests, "get", get)
     monkeypatch.setattr(scholar_utils, "_sleep", s2.sleeps.append)
     return s2
+
+
+@pytest.fixture
+def misconfigured_calls():
+    from utils import llm
+
+    calls = SimpleNamespace(count=0)
+    lock = threading.Lock()
+    release = threading.Event()
+    timer = threading.Timer(1.0, release.set)
+
+    def call(*args, **kwargs):
+        with lock:
+            calls.count += 1
+            first = calls.count == 1
+        # Later calls hold their worker until the timer fires, so a pool that
+        # cancels its queue on the first error runs at most one call per worker
+        # plus the one a worker picks up before the cancel.
+        if first:
+            timer.start()
+        else:
+            release.wait(timeout=10)
+        raise llm.ConfigError("Missing GEMINI_API_KEY.")
+
+    calls.call = call
+    yield calls
+    release.set()
+    timer.cancel()
+    if timer.is_alive():
+        timer.join()
