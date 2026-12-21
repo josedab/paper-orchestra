@@ -5,6 +5,7 @@ import time
 from typing import Callable, Iterable, Sequence, TypeVar, overload
 
 import dotenv
+from pydantic import BaseModel, ValidationError
 
 from utils.llm._types import (
     CallFailed,
@@ -18,10 +19,12 @@ from utils.llm._types import (
     ProviderError,
     TextRequest,
 )
+from utils.llm.parsing import parse_json
 
 dotenv.load_dotenv(os.path.join(os.path.dirname(__file__), "../../.env"))
 
 T = TypeVar("T")
+M = TypeVar("M", bound=BaseModel)
 
 ATTEMPTS = 5
 BASE_DELAY_S = 5
@@ -39,7 +42,7 @@ HINTS: dict[Capability, str] = {
     Capability.IMAGE_INPUT: "Use a model that accepts images.",
     Capability.GROUNDED_SEARCH: "Use a gemini: model for grounded search.",
     Capability.IMAGE_OUTPUT: "Use a gemini: image model such as gemini-3-pro-image-preview.",
-    Capability.RESPONSE_SCHEMA: "No provider supports response schemas yet.",
+    Capability.RESPONSE_SCHEMA: "Use a gemini: model to constrain a reply to a schema.",
 }
 
 
@@ -77,6 +80,7 @@ PROVIDERS: dict[str, ProviderEntry] = {
                 Capability.PDF_INPUT,
                 Capability.GROUNDED_SEARCH,
                 Capability.IMAGE_OUTPUT,
+                Capability.RESPONSE_SCHEMA,
             }
         ),
         _load_gemini,
@@ -138,6 +142,13 @@ def _require(ref: ModelRef, needs: Iterable[Capability]) -> frozenset[Capability
 
 
 def _gate(ref: ModelRef, request: TextRequest) -> TextRequest:
+    if request.response_schema is not None and (
+        # Gemini takes a schema with Google Search only as a Gemini 3 preview, so
+        # grounded replies are checked against it after they arrive instead.
+        request.grounded_search
+        or Capability.RESPONSE_SCHEMA not in PROVIDERS[ref.provider].ceiling
+    ):
+        request = dataclasses.replace(request, response_schema=None)
     if Capability.TEMPERATURE not in _require(ref, request.needs()):
         return request
     with _warned_lock:
@@ -216,6 +227,18 @@ def generate(
     system: str | None = None,
     temperature: float | None = None,
     grounded_search: bool = False,
+    parse: type[M],
+) -> M: ...
+
+
+@overload
+def generate(
+    model: str,
+    parts: str | Sequence[Part],
+    *,
+    system: str | None = None,
+    temperature: float | None = None,
+    grounded_search: bool = False,
     parse: Callable[[str], T | None],
 ) -> T: ...
 
@@ -230,6 +253,7 @@ def generate(
     parse=None,
 ):
     ref = parse_model(model)
+    schema = parse if isinstance(parse, type) and issubclass(parse, BaseModel) else None
     request = _gate(
         ref,
         TextRequest(
@@ -237,6 +261,7 @@ def generate(
             system=system,
             temperature=temperature,
             grounded_search=grounded_search,
+            response_schema=schema,
         ),
     )
     provider = _provider(ref.provider)
@@ -245,6 +270,8 @@ def generate(
         text = provider.complete(ref.model, request)
         if parse is None:
             return text
+        if schema is not None:
+            return _validate(schema, text)
         value = parse(text)
         if value is None:
             raise ProviderError(
@@ -254,6 +281,17 @@ def generate(
         return value
 
     return _with_retries(ref, attempt)
+
+
+def _validate(schema: type[M], text: str) -> M:
+    try:
+        return schema.model_validate(parse_json(text))
+    except ValidationError as error:
+        raise ProviderError(
+            f"The reply is not a valid {schema.__name__}. {error}\n"
+            f"Here is the raw response:\n{text}",
+            permanent=False,
+        ) from error
 
 
 def generate_image(

@@ -165,11 +165,16 @@ def test_a_discovery_reply_without_a_candidates_list_is_a_failed_search_task(
 ):
     calls = []
 
-    def generate(model, parts, **kwargs):
+    def generate(model, parts, parse, **kwargs):
         if "the paper that introduced LoRA" in parts[0]:
             calls.append(parts[0])
-            return {"error": "Grounding with Google Search is unavailable."}
-        return {"candidates": [{"title": TITLE, "year": 2021, "reason": "Related."}]}
+            return parse.model_validate(
+                {"error": "Grounding with Google Search is unavailable."}
+            )
+        candidate = {"title": TITLE, "year": 2021, "reason": "Related."}
+        return parse.model_validate(
+            {"section_name": "Introduction", "candidates": [candidate]}
+        )
 
     monkeypatch.setattr(literature_review_agent.llm, "generate", generate)
     monkeypatch.setattr(

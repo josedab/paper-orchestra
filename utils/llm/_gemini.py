@@ -107,4 +107,7 @@ def _config(request: TextRequest) -> dict:
         config["temperature"] = request.temperature
     if request.grounded_search:
         config["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+    if request.response_schema is not None:
+        config["response_mime_type"] = "application/json"
+        config["response_json_schema"] = request.response_schema.model_json_schema()
     return config

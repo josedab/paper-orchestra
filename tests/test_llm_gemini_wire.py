@@ -125,6 +125,9 @@ def test_outline(gemini_wire, golden, paper):
 
 @pytest.mark.parametrize("search_type", ["targeted", "exploration"])
 def test_literature_discover(gemini_wire, golden, paper, tmp_path, search_type):
+    gemini_wire.reply_text = json.dumps(
+        {"section_name": "Introduction", "candidates": []}
+    )
     task = {
         "section": "Introduction",
         "focus": "parameter-efficient fine-tuning",

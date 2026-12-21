@@ -96,10 +96,8 @@ def test_missing_credentials_is_a_config_error(monkeypatch):
 
 def test_require_reads_the_gemini_ceiling_without_credentials(monkeypatch):
     monkeypatch.setattr(genai, "Client", UnexpectedClient)
+    assert _core.PROVIDERS["gemini"].ceiling == set(llm.Capability)
     llm.require("gemini-3-pro-image-preview", *_core.PROVIDERS["gemini"].ceiling)
-    with pytest.raises(llm.CapabilityError) as excinfo:
-        llm.require("gemini-3.1-pro-preview", llm.Capability.RESPONSE_SCHEMA)
-    assert excinfo.value.capability == llm.Capability.RESPONSE_SCHEMA
 
 
 @pytest.mark.parametrize(

@@ -564,14 +564,9 @@ class HybridLiteratureAgent:
             [prompt],
             grounded_search=True,
             temperature=0.1 if task.get("search_type") == "targeted" else 0.4,
-            parse=llm.parse_json,
+            parse=DiscoveryResult,
         )
-        candidates = found.get("candidates") if isinstance(found, dict) else None
-        if not isinstance(candidates, list):
-            raise ValueError(
-                f"the discovery reply has no candidates list: {found!r:.200}"
-            )
-        return candidates
+        return [candidate.model_dump() for candidate in found.candidates]
 
     def _synthesize_content(
         self,
