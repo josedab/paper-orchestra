@@ -114,7 +114,9 @@ def gemini_wire(hermetic, monkeypatch):
     from google import genai
     from google.genai import types
 
-    recorder = SimpleNamespace(requests=[], unexpected_keys=set())
+    recorder = SimpleNamespace(
+        requests=[], unexpected_keys=set(), reply_text=REPLY_TEXT
+    )
     transport = httpx2.MockTransport(lambda request: _gemini_reply(recorder, request))
     make_client = genai.Client
 
@@ -196,7 +198,7 @@ def _gemini_reply(recorder, request):
         image = base64.b64encode(PNG).decode()
         part = {"inlineData": {"mimeType": "image/png", "data": image}}
     else:
-        part = {"text": REPLY_TEXT}
+        part = {"text": recorder.reply_text}
     candidate = {"content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}
     return httpx2.Response(200, json={"candidates": [candidate]})
 
@@ -333,6 +335,8 @@ def fake_agents(monkeypatch):
             )
 
     class PlottingAgent:
+        outcome = StageOutcome()
+
         def __init__(
             self,
             model_name="gemini-3.1-pro-preview",

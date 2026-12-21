@@ -232,9 +232,6 @@ def test_failed_figure_keeps_its_error_when_captioning_would_fail(
     assert result["render_error"] == failed.error
 
 
-@pytest.mark.xfail(
-    strict=True, reason="an unparseable critique reads as no changes needed"
-)
 @pytest.mark.parametrize(
     "reply",
     [
@@ -262,7 +259,6 @@ def test_an_unparseable_critique_is_a_failed_critique(monkeypatch, tmp_path, rep
     assert result["base64_img"] == "aW1hZ2U="
 
 
-@pytest.mark.xfail(strict=True, reason="the critic loop swallows a ConfigError")
 def test_a_config_error_in_the_critic_reaches_the_caller(monkeypatch, tmp_path):
     def misconfigured(model, parts, **kwargs):
         raise llm.ConfigError("Missing GEMINI_API_KEY.")

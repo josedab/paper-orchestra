@@ -236,15 +236,17 @@ def _run_literature(run: _PaperRun):
 
 
 def _run_plotting(run: _PaperRun):
-    PlottingAgent(
+    agent = PlottingAgent(
         model_name=run.plotting_model_name,
         image_model_name=run.image_model_name,
         max_critic_rounds=run.plotting_max_critic_rounds,
-    ).run(
+    )
+    agent.run(
         outline_json_path=run.outline_v0_path,
         raw_materials_dir=run.materials_dir,
         output_filepath=run.plotting_results_path,
     )
+    return agent.outcome.to_json()
 
 
 def _rebuild_latex_writeup(run: _PaperRun):

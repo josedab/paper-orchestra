@@ -76,9 +76,6 @@ def test_the_default_gemini_image_model_passes_without_credentials(
     assert process_single_figure(plan, str(tmp_path))["task_name"] == "diagram"
 
 
-@pytest.mark.xfail(
-    strict=True, reason="PlottingAgent drops a figure on any ConfigError"
-)
 @pytest.mark.parametrize(
     "error",
     [
@@ -105,9 +102,6 @@ def test_a_config_error_other_than_image_generation_stops_the_stage(
         PlottingAgent().run(str(outline), str(tmp_path))
 
 
-@pytest.mark.xfail(
-    strict=True, reason="plotting reports no planned or produced figures"
-)
 def test_plotting_reports_figures_planned_against_produced(
     fake_agents, paper_dirs, model_steps, monkeypatch
 ):

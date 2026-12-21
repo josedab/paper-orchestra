@@ -230,6 +230,7 @@ def test_banana_style(gemini_wire, golden, paper_banana):
 
 @pytest.mark.parametrize("case", ["with_image", "with_notice"])
 def test_banana_critique(gemini_wire, golden, paper_banana, case):
+    gemini_wire.reply_text = json.dumps({"critic_suggestions": "No changes needed."})
     paper_banana_utils.critique_and_revise_figure(
         task_name="plot",
         raw_content=RAW_DATA,

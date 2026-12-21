@@ -17,6 +17,7 @@ import json
 import base64
 import concurrent.futures
 
+from methods.run_report import StageOutcome, describe
 from utils.common_utils import load_md_file
 from utils import llm
 from utils.paper_banana_utils import (
@@ -169,10 +170,13 @@ def process_single_figure(
             )
             current_description = revised_desc
             print_render_failure(fig_plan.get("figure_id", "Unknown"), render)
+        except llm.ConfigError:
+            raise
         except Exception as e:
             print(
                 f"[ERROR in {fig_plan.get('figure_id', 'Unknown')} Critic Round {round_idx + 1}]: {e}"
             )
+            critic_history.append({"round": round_idx, "failed": describe(e)})
             break
 
     caption = ""
@@ -234,6 +238,7 @@ class PlottingAgent:
         plotting_plan = outline_data.get("plotting_plan", [])
 
         results = []
+        not_produced = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
             futures = {
                 executor.submit(
@@ -251,11 +256,20 @@ class PlottingAgent:
                     res = future.result()
                     results.append(res)
                 except Exception as e:
+                    cannot_draw = (
+                        isinstance(e, llm.CapabilityError)
+                        and e.capability is llm.Capability.IMAGE_OUTPUT
+                    )
+                    if isinstance(e, llm.ConfigError) and not cannot_draw:
+                        raise
                     plan = futures[future]
                     import traceback
 
                     print(f"[ERROR] Failed processing {plan.get('figure_id')}: {e}")
                     traceback.print_exc()
+                    not_produced.append(
+                        {"figure_id": plan.get("figure_id"), "reason": describe(e)}
+                    )
 
         if output_filepath:
             output_dir = os.path.dirname(output_filepath)
@@ -281,4 +295,32 @@ class PlottingAgent:
             with open(output_filepath, "w", encoding="utf-8") as f:
                 json.dump(results, f, indent=4)
 
+        for res in results:
+            if not res.get("image_path"):
+                error_lines = (res.get("render_error") or "").strip().splitlines()
+                not_produced.append(
+                    {
+                        "figure_id": res.get("figure_id"),
+                        "reason": error_lines[-1] if error_lines else "no image saved",
+                    }
+                )
+        critic_failures = sum(
+            "failed" in entry for res in results for entry in res["critic_history"]
+        )
+        degraded = []
+        if not_produced:
+            degraded.append(
+                f"figures not produced: {len(not_produced)} of {len(plotting_plan)} planned"
+            )
+        if critic_failures:
+            degraded.append(f"failed critic rounds: {critic_failures}")
+        self.outcome = StageOutcome(
+            tuple(degraded),
+            {
+                "figures_planned": len(plotting_plan),
+                "figures_produced": sum("image_path" in res for res in results),
+                "figures_not_produced": not_produced,
+                "critic_failures": critic_failures,
+            },
+        )
         return results
