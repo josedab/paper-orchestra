@@ -224,3 +224,71 @@ def test_persistent_429s_fail_the_run_and_the_report_counts_them(
     assert literature["details"]["dropped"]["rate_limited"] == 2
     assert literature["details"]["s2_retries"] == 6
     assert fake_s2.sleeps == [1, 2, 4] * 2
+
+
+def flaky_synthesis(monkeypatch, *failures):
+    agent = literature_review_agent.HybridLiteratureAgent
+    synthesize = agent._synthesize_content
+    failures = iter(failures)
+
+    def synthesize_after_failures(self, outline, papers, cutoff_date):
+        failure = next(failures, None)
+        if failure is not None:
+            raise failure
+        return synthesize(self, outline, papers, cutoff_date)
+
+    monkeypatch.setattr(agent, "_synthesize_content", synthesize_after_failures)
+
+
+def literature_report(run_dir):
+    report = json.loads((run_dir / "run_report.json").read_text())
+    return report["stages"]["literature"]
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a later attempt replaces the failed one and its counts"
+)
+def test_a_failed_literature_attempt_keeps_its_retries_in_the_report(
+    fake_agents, fake_s2, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    answer, record = fake_s2.answer, fake_s2.record
+    match = answer(data=[record("Recovered Paper")])
+    fake_s2.replies = {"Recovered Paper": [answer(429), match, match]}
+    run_real_literature_agent(monkeypatch, ["Recovered Paper"])
+    flaky_synthesis(
+        monkeypatch, llm.CallFailed(llm.parse_model("gemini:fake"), 5, False, "503")
+    )
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    literature = literature_report(run_dir)
+    assert (literature["state"], literature["details"]["s2_retries"]) == ("ran", 0)
+    [attempt] = literature["failed_attempts"]
+    assert attempt["error"].startswith("CallFailed: ")
+    assert attempt["details"]["s2_retries"] == 1
+    assert fake_s2.sleeps == [1]
+
+
+@pytest.mark.xfail(strict=True, reason="a failed literature record carries no tally")
+def test_a_terminal_synthesis_failure_reports_the_literature_counts(
+    fake_agents, fake_s2, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    answer, record = fake_s2.answer, fake_s2.record
+    fake_s2.replies = {
+        "Recovered Paper": [answer(429), answer(data=[record("Recovered Paper")])]
+    }
+    run_real_literature_agent(monkeypatch, ["Recovered Paper"])
+    flaky_synthesis(
+        monkeypatch, llm.CallFailed(llm.parse_model("gemini:fake"), 1, True, "400")
+    )
+
+    assert not paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    literature = literature_report(run_dir)
+    assert literature["state"] == "failed"
+    assert (literature["details"]["verified"], literature["details"]["s2_retries"]) == (
+        1,
+        1,
+    )

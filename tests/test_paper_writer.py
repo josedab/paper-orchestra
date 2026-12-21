@@ -545,6 +545,26 @@ def test_clean_and_resumed_runs_report_ran_then_reused(fake_agents, paper_dirs):
     }
 
 
+def test_a_resumed_run_that_reuses_literature_adds_no_failed_attempt(
+    fake_agents, paper_dirs
+):
+    run_dir, template_dir = paper_dirs
+    fake_agents.kill_on["SectionWritingAgent"] = 1
+    with pytest.raises(fake_agents.SimulatedKill):
+        paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    fake_agents.raise_on["ContentRefinementAgent"] = 1
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    report = run_report(run_dir)
+    assert report["tries"] == 2
+    assert report["stages"]["literature"] == {
+        "state": "reused",
+        "degraded": [],
+        "details": {},
+    }
+
+
 def test_a_degraded_stage_stays_degraded_when_reused(
     fake_agents, paper_dirs, monkeypatch
 ):
