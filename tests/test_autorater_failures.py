@@ -295,8 +295,34 @@ def test_a_lit_review_reply_without_valid_scores_is_resent(model, pdf, bad_reply
 @pytest.mark.parametrize("rater", SXS_RATERS)
 @pytest.mark.parametrize(
     "bad_reply",
-    [ERROR_REPLY, '{"winner": "paper_3"}', '{"winner": ""}', '{"winner": null}'],
-    ids=["error", "unknown_paper", "empty", "null"],
+    [
+        ERROR_REPLY,
+        '{"winner": "paper_3"}',
+        '{"winner": ""}',
+        '{"winner": null}',
+        *(
+            pytest.param(
+                json.dumps({"winner": winner}),
+                marks=pytest.mark.xfail(
+                    strict=True, reason="any winner containing a token is accepted"
+                ),
+            )
+            for winner in (
+                "No verdict due to technical difficulties",
+                "paper_2 over paper_1",
+                "paper_10",
+            )
+        ),
+    ],
+    ids=[
+        "error",
+        "unknown_paper",
+        "empty",
+        "null",
+        "tie_inside_a_word",
+        "both_papers",
+        "paper_10",
+    ],
 )
 def test_an_sxs_reply_without_a_valid_winner_is_resent(model, pdf, rater, bad_reply):
     model.replies = [bad_reply, VERDICT]
@@ -304,6 +330,16 @@ def test_an_sxs_reply_without_a_valid_winner_is_resent(model, pdf, rater, bad_re
     verdict = SXS_RATERS[rater](pdf)
 
     assert (verdict.get("winner"), len(model.requests)) == ("paper_1", 2)
+
+
+@pytest.mark.parametrize("rater", SXS_RATERS)
+@pytest.mark.parametrize("winner", ["Paper 1", " TIE ", "PAPER_2"])
+def test_an_sxs_winner_is_read_without_case_or_spacing_noise(model, pdf, rater, winner):
+    model.replies = [json.dumps({"winner": winner})]
+
+    verdict = SXS_RATERS[rater](pdf)
+
+    assert (verdict["winner"], len(model.requests)) == (winner, 1)
 
 
 @pytest.mark.parametrize(
@@ -416,3 +452,173 @@ def test_a_citation_f1_batch_records_a_failed_evaluation_and_retries_it(
 
     summary = json.loads(results_path.read_text())["overall_metrics"]
     assert (summary["scored_papers"], summary["failed_evaluations"]) == (2, 0)
+
+
+def stats(ratings, tmp_path):
+    path = tmp_path / "ratings.json"
+    path.write_text(json.dumps(ratings))
+    lit_review_quality.print_literature_review_stats(str(path))
+    return json.loads(path.read_text())["overall_metrics"]
+
+
+@pytest.mark.xfail(strict=True, reason="lit review stats average unvalidated axes")
+@pytest.mark.parametrize(
+    "extra_axis",
+    [{"overall_score": {"score": -1}}, {"notes": "none"}],
+    ids=["named_like_the_overall_score", "not_a_score"],
+)
+def test_lit_review_stats_average_only_the_validated_axes(tmp_path, extra_axis):
+    rating = json.loads(lit_review(overall=90))
+    rating["axis_scores"].update(extra_axis)
+
+    summary = stats({"good": rating}, tmp_path)
+
+    assert summary["overall_score"] == 90.0
+    assert set(summary) == {
+        "scored_papers",
+        "failed_evaluations",
+        "overall_score",
+        *AXES,
+    }
+
+
+@pytest.mark.xfail(strict=True, reason="lit review stats check only the overall score")
+@pytest.mark.parametrize("axis_score", [True, "high", 140], ids=["bool", "text", "140"])
+def test_a_stored_lit_review_with_an_invalid_axis_is_a_failed_evaluation(
+    model, tmp_path, axis_score
+):
+    write_pdfs(tmp_path, "good.pdf", "bad.pdf")
+    ratings = {
+        "good": json.loads(lit_review(overall=90)),
+        "bad": json.loads(lit_review(overall=10, relevance_and_focus=axis_score)),
+    }
+
+    summary = stats(ratings, tmp_path)
+
+    assert (summary["overall_score"], summary["failed_evaluations"]) == (90.0, 1)
+
+    model.replies = [lit_review(overall=60)]
+    lit_review_quality.perform_batch_rating(
+        {name: str(tmp_path / f"{name}.pdf") for name in ratings},
+        str(tmp_path / "ratings.json"),
+        max_workers=1,
+    )
+
+    assert len(model.requests) == 1
+
+
+def test_lit_review_stats_still_score_ratings_in_the_legacy_format(tmp_path):
+    legacy = {
+        "paper_title": "Sparse Adapters",
+        "summary": "Thin related work.",
+        "overall_quality_score": 80,
+        **{
+            axis: {"score": 60, "justification": "Cited."}
+            for axis in ("clarity", "technical_depth", "connectivity", "presentation")
+        },
+    }
+
+    summary = stats({"old": legacy}, tmp_path)
+
+    assert (
+        summary["overall_score"],
+        summary["clarity"],
+        summary["failed_evaluations"],
+    ) == (
+        80.0,
+        60.0,
+        0,
+    )
+
+
+@pytest.mark.xfail(strict=True, reason="a lit review batch drops an unreadable PDF")
+def test_a_lit_review_batch_records_a_pdf_it_cannot_read(model, tmp_path):
+    write_pdfs(tmp_path, "good.pdf")
+    (tmp_path / "unreadable.pdf").mkdir()
+    papers = {name: str(tmp_path / f"{name}.pdf") for name in ("good", "unreadable")}
+    model.replies = [lit_review(overall=90)]
+
+    lit_review_quality.perform_batch_rating(
+        papers, str(tmp_path / "ratings.json"), max_workers=1
+    )
+    summary = stats(json.loads((tmp_path / "ratings.json").read_text()), tmp_path)
+
+    assert (summary["overall_score"], summary["failed_evaluations"]) == (90.0, 1)
+
+
+@pytest.mark.xfail(strict=True, reason="a summary with nothing scored is never written")
+@pytest.mark.parametrize(
+    "summarize, entry, stale",
+    [
+        (
+            lit_review_quality.print_literature_review_stats,
+            {"failed": "CallFailed: no valid reply"},
+            {"overall_score": 0},
+        ),
+        (
+            citation_f1.analyze_citation_metrics,
+            {"paper_id": "paper1", "failed": "OSError: cannot read PDF"},
+            {"overall_f1": 0.0},
+        ),
+    ],
+    ids=["lit_review", "citation_f1"],
+)
+def test_a_batch_where_every_evaluation_failed_still_writes_its_summary(
+    tmp_path, summarize, entry, stale
+):
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({"paper1": entry, "overall_metrics": stale}))
+
+    summarize(str(path))
+
+    assert json.loads(path.read_text())["overall_metrics"] == {
+        "scored_papers": 0,
+        "failed_evaluations": 1,
+    }
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a citation rerun skips an entry with empty metrics"
+)
+def test_a_citation_f1_rerun_retries_a_paper_without_metrics(
+    scholar, citation_steps, tmp_path
+):
+    write_pdfs(
+        tmp_path,
+        "paper1/raw_materials/original_paper.pdf",
+        "paper1/latex_writeup/final_paper.pdf",
+    )
+    results_path = tmp_path / "citation_f1_results_gemini-3.1-pro-preview.json"
+    results_path.write_text(
+        json.dumps({"paper1": {"paper_id": "paper1", "metrics": None}})
+    )
+
+    citation_f1.review_citation_f1_batch(str(tmp_path), max_workers=1)
+
+    summary = json.loads(results_path.read_text())["overall_metrics"]
+    assert (summary["scored_papers"], summary["failed_evaluations"]) == (1, 0)
+
+
+def test_priorities_follow_the_reference_numbers_not_the_reply_order(
+    scholar, citation_steps, model, monkeypatch, tmp_path
+):
+    other = "LoRA: Low-Rank Adaptation of Large Language Models"
+    monkeypatch.setattr(
+        citation_f1.ReferenceF1V1Evaluator,
+        "_clean_text_to_list",
+        lambda evaluator, raw_text: ([REFERENCE, other], [TITLE, other]),
+    )
+    monkeypatch.setattr(
+        citation_f1.ReferenceF1V1Evaluator,
+        "_fetch_paper_id",
+        lambda evaluator, title: {
+            "fetched_paper_id": "idA" if title == TITLE else "idB",
+            "fetched_paper_title": title,
+        },
+    )
+    model.replies = ['{"2": "P1", "1": "P0"}']
+
+    evaluate(tmp_path)
+
+    cache = json.loads((tmp_path / "ground_truth.json").read_text())
+    assert (cache["p0_ids"], cache["p1_ids"]) == (["idA"], ["idB"])
