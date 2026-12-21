@@ -162,7 +162,6 @@ def real_reference_extraction(monkeypatch):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="an unreadable generated PDF scores F1 0.0")
 def test_an_unreadable_generated_pdf_fails_the_evaluation(
     scholar, citation_steps, real_reference_extraction, tmp_path
 ):
@@ -188,9 +187,6 @@ def test_a_generated_pdf_without_references_scores_zero(
     assert metrics["overall_f1"] == 0.0
 
 
-@pytest.mark.xfail(
-    strict=True, reason="reference extraction returns None for a PDF without references"
-)
 def test_a_readable_pdf_without_references_gives_an_empty_bibliography(monkeypatch):
     monkeypatch.setattr(pdf_utils, "load_paper", lambda pdf_path: "paper text")
     monkeypatch.setattr(llm, "generate", lambda model, parts, **kwargs: " \n")

@@ -120,7 +120,9 @@ def test_citation_f1_writes_no_ground_truth_cache_after_failed_priorities(
 ):
     failing_model.error = error
     monkeypatch.setattr(
-        citation_f1, "get_paper_references_from_pdf", lambda pdf, model_name: ""
+        citation_f1,
+        "get_paper_references_from_pdf",
+        lambda pdf, model_name: "[1] A reference.",
     )
     cache = tmp_path / "ground_truth.json"
 

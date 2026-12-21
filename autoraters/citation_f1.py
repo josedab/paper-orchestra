@@ -370,7 +370,7 @@ def get_citation_f1_metrics(
         gt_references_text = get_paper_references_from_pdf(
             original_pdf, model_name=model_name
         )
-        if gt_references_text is None:
+        if not gt_references_text:
             raise RuntimeError(
                 f"Could not extract references from the ground-truth PDF {original_pdf}."
             )
@@ -396,10 +396,6 @@ def get_citation_f1_metrics(
     gen_references_text = get_paper_references_from_pdf(
         generated_pdf, model_name=model_name
     )
-    if gen_references_text is None:
-        print("Error: Could not extract text from Generated PDF.")
-        gen_references_text = ""
-
     gen_data = evaluator.process_text_to_data(gen_references_text, tag="gen")
 
     # --- 3. Compare ---
@@ -541,8 +537,8 @@ def generate_gt_citations_batch(
                 )
                 print(f"[{paper_num}] Finished get_paper_references_from_pdf.")
 
-                if gt_references_text is None:
-                    print(f"Error: Could not extract text from {pdf_path}")
+                if not gt_references_text:
+                    print(f"Error: Could not extract references from {pdf_path}")
                     return
 
                 print(
