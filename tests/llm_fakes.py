@@ -36,6 +36,7 @@ class FakeCopilotClient:
         self.hanging = set()
         self.stop_delay = 0.0
         self.connected = False
+        self._rpc = None
         self.spawns = 0
         self.gate = threading.Event()
         self.gate.set()
@@ -68,7 +69,14 @@ class FakeCopilotClient:
 
     def _disconnect(self):
         self.connected = False
+        self._rpc = None
         self.sessions.clear()
+
+    @property
+    def rpc(self):
+        if self._rpc is None:
+            raise RuntimeError("Client is not connected. Call start() first.")
+        return self._rpc
 
     async def start(self):
         self._record("start")
@@ -77,6 +85,7 @@ class FakeCopilotClient:
             raise self.start_errors.pop(0)
         if not self.connected:
             self.connected = True
+            self._rpc = object()
             self.spawns += 1
 
     async def stop(self):

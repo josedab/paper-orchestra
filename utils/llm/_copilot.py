@@ -84,7 +84,9 @@ class CopilotProvider:
         self._ready_lock: asyncio.Lock | None = None
         self._tasks: set[asyncio.Task] = set()
         self._client: Any = None
+        self._connection: Any = None
         self._models: dict[str, Any] = {}
+        self._login: tuple[str, str] | None = None
 
     def complete(self, model: str, request: TextRequest) -> str:
         models = self._call(self._ready(), STUCK_LOOP_TIMEOUT_S)
@@ -190,47 +192,57 @@ class CopilotProvider:
     async def _ready(self) -> dict[str, Any]:
         async with self._ready_lock:
             if self._client is None:
-                self._client, self._models = await self._start()
+                self._client = self._new_client()
+            client = self._client
+            try:
+                async with asyncio.timeout(START_TIMEOUT_S):
+                    # start() restarts a runtime that exited or lost its connection,
+                    # and returns at once otherwise.
+                    await client.start()
+                    # The SDK makes a new rpc object for every connection.
+                    connection = client.rpc
+                    if connection is not self._connection:
+                        await self._check(client)
+                        self._connection = connection
+            except BaseException as error:
+                self._client = self._connection = None
+                await _stop(client)
+                if isinstance(error, TimeoutError):
+                    raise ProviderError(
+                        "Copilot did not start in time.", permanent=False
+                    ) from None
+                if not isinstance(error, Exception) or isinstance(
+                    error, (ConfigError, ProviderError)
+                ):
+                    raise
+                classified = _classify(error)
+                if classified is error:
+                    raise ProviderError(
+                        f"Copilot did not start: {error}", permanent=False
+                    ) from error
+                raise classified from error
             return self._models
 
-    async def _start(self) -> tuple[Any, dict[str, Any]]:
+    def _new_client(self) -> Any:
         try:
-            client = self._client_factory(self._base_directory)
+            return self._client_factory(self._base_directory)
         except ConfigError:
             raise
         except Exception as error:
             raise ConfigError(
                 f"Could not set up the Copilot runtime: {error}"
             ) from error
-        try:
-            async with asyncio.timeout(START_TIMEOUT_S):
-                await client.start()
-                status = await client.get_auth_status()
-                if not status.is_authenticated:
-                    raise ConfigError(NOT_AUTHENTICATED)
-                models = {
-                    model.id: model
-                    for model in await client.list_models()
-                    if _enabled(model)
-                }
-        except BaseException as error:
-            await _stop(client)
-            if isinstance(error, TimeoutError):
-                raise ProviderError(
-                    "Copilot did not start in time.", permanent=False
-                ) from None
-            if not isinstance(error, Exception) or isinstance(
-                error, (ConfigError, ProviderError)
-            ):
-                raise
-            classified = _classify(error)
-            if classified is error:
-                raise ProviderError(
-                    f"Copilot did not start: {error}", permanent=False
-                ) from error
-            raise classified from error
-        print(f"Using GitHub Copilot as {status.login} ({status.auth_type}).")
-        return client, models
+
+    async def _check(self, client: Any) -> None:
+        status = await client.get_auth_status()
+        if not status.is_authenticated:
+            raise ConfigError(NOT_AUTHENTICATED)
+        self._models = {
+            model.id: model for model in await client.list_models() if _enabled(model)
+        }
+        if (status.login, status.auth_type) != self._login:
+            self._login = (status.login, status.auth_type)
+            print(f"Using GitHub Copilot as {status.login} ({status.auth_type}).")
 
     async def _turn(
         self,
@@ -242,8 +254,6 @@ class CopilotProvider:
         client = self._client
         try:
             async with asyncio.timeout(START_TIMEOUT_S):
-                # start() restarts a runtime that exited and returns at once otherwise.
-                await client.start()
                 session = await client.create_session(
                     model=model,
                     system_message={
@@ -291,7 +301,7 @@ class CopilotProvider:
                 tasks,
                 timeout=STOP_TIMEOUT_S + FORCE_STOP_TIMEOUT_S + CLEANUP_TIMEOUT_S,
             )
-        client, self._client, self._models = self._client, None, {}
+        client, self._client, self._connection = self._client, None, None
         if client is not None:
             await _stop(client)
 

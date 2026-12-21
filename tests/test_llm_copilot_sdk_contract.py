@@ -56,6 +56,18 @@ def test_sessions_expose_their_id():
     assert copilot.CopilotSession("session-1", client=None).session_id == "session-1"
 
 
+def test_clients_expose_their_connection_as_the_rpc_property():
+    assert isinstance(inspect.getattr_static(copilot.CopilotClient, "rpc"), property)
+    assert isinstance(
+        inspect.getattr_static(llm_fakes.FakeCopilotClient, "rpc"), property
+    )
+    unstarted = copilot.CopilotClient(
+        mode="empty", runtime=copilot.RuntimeConnection.for_tcp("127.0.0.1", 1)
+    )
+    with pytest.raises(RuntimeError, match="not connected"):
+        unstarted.rpc
+
+
 @pytest.mark.parametrize("token", [None, "gho_token"], ids=["no-token", "token"])
 def test_the_sdk_factory_builds_an_empty_mode_client_on_a_spawned_runtime(
     monkeypatch, tmp_path, token

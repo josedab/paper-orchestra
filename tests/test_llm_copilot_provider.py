@@ -469,6 +469,25 @@ def test_a_runtime_that_exited_while_idle_is_restarted_by_the_next_turn(
     assert fake.spawns == 2
 
 
+def test_a_replacement_runtime_refreshes_the_login_check_and_the_model_list(
+    make_provider,
+):
+    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    provider = make_provider(fake)
+    assert provider.complete("gpt-5", ask("Hi.")) == "ok"
+    assert provider.complete("gpt-5", ask("Again.")) == "ok"
+
+    fake.models = [copilot_model("claude-sonnet-5.5")]
+    fake.connected = False
+
+    assert provider.complete("claude-sonnet-5.5", ask("New model.")) == "ok"
+    with pytest.raises(ConfigError, match="copilot:gpt-5 is not available"):
+        provider.complete("gpt-5", ask("Old model."))
+    assert fake.spawns == 2
+    assert fake.count("get_auth_status") == 2
+    assert fake.count("list_models") == 2
+
+
 def test_a_start_that_times_out_finishes_its_cleanup_before_the_error_returns(
     monkeypatch, make_provider
 ):
