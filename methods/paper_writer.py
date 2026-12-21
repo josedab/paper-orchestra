@@ -171,20 +171,36 @@ def _run_outline(run: _PaperRun):
     shutil.copy(run.outline_v0_path, run.outline_file_path)
 
 
+_OUTLINE_SHAPE = {
+    "intro_related_work_plan": {
+        "introduction_strategy": {"search_directions": [object]},
+        "related_work_strategy": {
+            "subsections": [{"limitation_search_queries": [object]}]
+        },
+    },
+    "section_plan": [
+        {"subsections": [{"content_bullets": [str], "citation_hints": [object]}]}
+    ],
+    "plotting_plan": [{}],
+}
+
+
+def _matches_shape(value, shape) -> bool:
+    if isinstance(shape, dict):
+        return isinstance(value, dict) and all(
+            _matches_shape(value[key], shape[key]) for key in shape if key in value
+        )
+    if isinstance(shape, list):
+        return isinstance(value, list) and all(
+            _matches_shape(item, shape[0]) for item in value
+        )
+    return isinstance(value, shape)
+
+
 def _check_outline(path: str):
     with open(path) as f:
         outline = json.load(f)
-    if not (
-        isinstance(outline, dict)
-        and isinstance(outline.get("intro_related_work_plan", {}), dict)
-        and all(
-            isinstance(plan, list) and all(isinstance(item, dict) for item in plan)
-            for plan in (
-                outline.get("section_plan", []),
-                outline.get("plotting_plan", []),
-            )
-        )
-    ):
+    if not _matches_shape(outline, _OUTLINE_SHAPE):
         raise ValueError(f"{path} does not hold an outline object with object plans")
 
 

@@ -115,14 +115,32 @@ def test_changed_idea_reruns_every_stage(fake_agents, paper_dirs, use_plotting):
     assert fake_agents.counts == first_run + first_run
 
 
-def test_invalid_outline_is_written_again(fake_agents, paper_dirs):
+@pytest.mark.parametrize(
+    "invalid_outline",
+    [
+        [],
+        {"intro_related_work_plan": {"introduction_strategy": []}},
+        {"section_plan": [{"subsections": [None]}]},
+        {"section_plan": [{"subsections": [{"content_bullets": [1]}]}]},
+        {"intro_related_work_plan": {"related_work_strategy": {"subsections": [[]]}}},
+    ],
+)
+def test_invalid_outline_is_written_again(fake_agents, paper_dirs, invalid_outline):
     run_dir, template_dir = paper_dirs
     fake_agents.invalid_outline_on = 1
+    fake_agents.invalid_outline = invalid_outline
 
     assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
 
     assert fake_agents.counts["OutlineAgent"] == 2
     assert fake_agents.counts["HybridLiteratureAgent"] == 1
+
+
+def test_outline_without_any_optional_plan_is_valid(tmp_path):
+    outline = tmp_path / "outline_v0.json"
+    outline.write_text("{}")
+
+    paper_writer._check_outline(str(outline))
 
 
 def test_resume_writes_again_an_invalid_outline_an_earlier_run_kept(
