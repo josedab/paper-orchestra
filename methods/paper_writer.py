@@ -14,6 +14,7 @@
 
 import os
 import os.path as osp
+import filecmp
 import shutil
 import traceback
 import json
@@ -266,6 +267,11 @@ def _publish_figures(run: _PaperRun):
 
 
 def _publish_literature(run: _PaperRun):
+    if not (
+        osp.exists(run.outline_file_path)
+        and filecmp.cmp(run.outline_v1_path, run.outline_file_path, shallow=False)
+    ):
+        shutil.copy(run.outline_v1_path, run.outline_file_path)
     shutil.copy(
         osp.join(run.literature_agent_output_dir, "updated_template.tex"),
         run.latex_template_path,

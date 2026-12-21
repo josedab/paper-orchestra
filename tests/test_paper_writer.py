@@ -186,6 +186,27 @@ def test_kill_after_the_literature_commit_keeps_outline_json(
     assert (run_dir / "outline.json").read_bytes() == outline
 
 
+@pytest.mark.parametrize("use_plotting", [False, True])
+@pytest.mark.parametrize("deleted", ["outline.json", "outline_v0.json"])
+def test_resume_publishes_the_literature_outline(
+    fake_agents, paper_dirs, use_plotting, deleted
+):
+    run_dir, template_dir = paper_dirs
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=use_plotting
+    )
+    (run_dir / deleted).unlink()
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=use_plotting, resume=True
+    )
+
+    assert fake_agents.counts["HybridLiteratureAgent"] == 1
+    assert (run_dir / "outline.json").read_bytes() == (
+        run_dir / "literature_agent_output" / "outline_v1.json"
+    ).read_bytes()
+
+
 def files(directory):
     return {
         path.relative_to(directory).as_posix(): path.read_bytes()
