@@ -384,18 +384,20 @@ class HybridLiteratureAgent:
         return []
 
     def _enrich_and_register_paper(self, cand, task, registry, cutoff_date):
-        cand_title = getattr(cand, "title", None) or cand.get("title")
-        cand_year = getattr(cand, "year", None) or cand.get("year")
-        cand_reason = getattr(cand, "reason", None) or cand.get("reason", "")
-
-        norm_title = self._normalize_title(cand_title)
-
-        with self.registry_lock:
-            if norm_title in registry:
-                return "duplicate", 0, None
-
+        retries = 0
         try:
+            cand_title = getattr(cand, "title", None) or cand.get("title")
+            cand_year = getattr(cand, "year", None) or cand.get("year")
+            cand_reason = getattr(cand, "reason", None) or cand.get("reason", "")
+
+            norm_title = self._normalize_title(cand_title)
+
+            with self.registry_lock:
+                if norm_title in registry:
+                    return "duplicate", 0, None
+
             lookup = s2_title_search(cand_title, cand_year, cutoff_date)
+            retries = lookup.retries
             if isinstance(lookup, S2Miss):
                 return lookup.reason, lookup.retries, None
             s2_data = lookup.paper
@@ -445,8 +447,8 @@ class HybridLiteratureAgent:
             self._safe_print(f"      ❌ Dropped '{cand_title}': {error}")
             return error.kind, error.retries, error
         except Exception as error:
-            self._safe_print(f"      ❌ Dropped '{cand_title}': {describe(error)}")
-            return "error", 0, error
+            self._safe_print(f"      ❌ Dropped {cand!r}: {describe(error)}")
+            return "error", retries, error
 
     def _is_paper_allowed(self, s2_data: Dict, cutoff_date_str: str) -> bool:
         if not cutoff_date_str:

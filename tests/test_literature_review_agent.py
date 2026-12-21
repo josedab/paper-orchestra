@@ -93,10 +93,6 @@ def run_with_candidates(paper, tmp_path, monkeypatch, candidates):
     return agent.outcome.details
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a candidate without a title raises outside the per-candidate handler",
-)
 def test_a_candidate_without_a_title_is_dropped_as_an_error(
     paper, tmp_path, monkeypatch, fake_s2
 ):
@@ -115,9 +111,6 @@ def test_a_candidate_without_a_title_is_dropped_as_an_error(
     assert (details["verified"], details["dropped"]["error"]) == (1, 1)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="an enrichment error reports 0 retries for its lookup"
-)
 def test_an_enrichment_error_keeps_the_retries_of_its_lookup(
     paper, tmp_path, monkeypatch, fake_s2
 ):

@@ -39,13 +39,10 @@ def test_429s_recover_with_counted_retries(fake_s2):
         ([(429, "120")], "rate_limited", []),
         ([(503, None)] * 4, "error", [1, 2, 4]),
         ([requests.Timeout("read timed out")] * 4, "error", [1, 2, 4]),
-        pytest.param(
+        (
             [requests.exceptions.ChunkedEncodingError("connection broken")] * 4,
             "error",
             [1, 2, 4],
-            marks=pytest.mark.xfail(
-                strict=True, reason="a ChunkedEncodingError is not retried"
-            ),
         ),
         ([(403, None)], "error", []),
     ],
@@ -91,9 +88,6 @@ def test_a_miss_says_whether_the_cutoff_dropped_the_title(fake_s2, found, reason
     assert lookup is not None and (lookup.reason, lookup.retries) == (reason, 0)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a Retry-After date without a zone is read as local time"
-)
 @pytest.mark.parametrize(
     "retry_at",
     ["Thu Jan  1 12:00:10 2026", "Thu, 01 Jan 2026 12:00:10 -0000"],
@@ -114,7 +108,6 @@ def test_a_retry_after_date_without_a_zone_is_read_as_gmt(
     assert fake_s2.sleeps == [10.0]
 
 
-@pytest.mark.xfail(strict=True, reason="a 200 whose data is null raises TypeError")
 def test_a_null_data_list_is_no_match(fake_s2):
     fake_s2.replies[TITLE] = [
         SimpleNamespace(status_code=200, headers={}, json=lambda: {"data": None})

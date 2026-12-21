@@ -65,10 +65,12 @@ def _retry_after_s(rsp) -> float:
     except ValueError:
         pass
     try:
-        retry_at = email.utils.parsedate_to_datetime(value).timestamp()
+        retry_at = email.utils.parsedate_to_datetime(value)
     except (TypeError, ValueError):
         return 0.0
-    return max(retry_at - time.time(), 0.0)
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=datetime.timezone.utc)
+    return max(retry_at.timestamp() - time.time(), 0.0)
 
 
 def s2_title_search(
@@ -110,12 +112,12 @@ def s2_title_search(
                 },
                 timeout=5,
             )
-        except (requests.Timeout, requests.ConnectionError) as error:
+        except requests.RequestException as error:
             kind, detail, retry_after = "error", f"{type(error).__name__}: {error}", 0.0
         else:
             if rsp.status_code == 200:
                 try:
-                    results = rsp.json().get("data", [])
+                    results = rsp.json().get("data") or []
                 except (ValueError, AttributeError) as error:
                     raise SemanticScholarError(
                         "error", retries, f"unreadable response: {error}"
