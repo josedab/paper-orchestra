@@ -300,7 +300,7 @@ def test_a_lit_review_reply_without_valid_scores_is_resent(model, pdf, bad_reply
         '{"winner": "paper_3"}',
         '{"winner": ""}',
         '{"winner": null}',
-                json.dumps({"winner": "No verdict due to technical difficulties"}),
+        json.dumps({"winner": "No verdict due to technical difficulties"}),
         json.dumps({"winner": "paper_2 over paper_1"}),
         json.dumps({"winner": "paper_10"}),
     ],
@@ -451,7 +451,6 @@ def stats(ratings, tmp_path):
     return json.loads(path.read_text())["overall_metrics"]
 
 
-@pytest.mark.xfail(strict=True, reason="lit review stats average unvalidated axes")
 @pytest.mark.parametrize(
     "extra_axis",
     [{"overall_score": {"score": -1}}, {"notes": "none"}],
@@ -472,7 +471,6 @@ def test_lit_review_stats_average_only_the_validated_axes(tmp_path, extra_axis):
     }
 
 
-@pytest.mark.xfail(strict=True, reason="lit review stats check only the overall score")
 @pytest.mark.parametrize("axis_score", [True, "high", 140], ids=["bool", "text", "140"])
 def test_a_stored_lit_review_with_an_invalid_axis_is_a_failed_evaluation(
     model, tmp_path, axis_score
@@ -521,7 +519,6 @@ def test_lit_review_stats_still_score_ratings_in_the_legacy_format(tmp_path):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="a lit review batch drops an unreadable PDF")
 def test_a_lit_review_batch_records_a_pdf_it_cannot_read(model, tmp_path):
     write_pdfs(tmp_path, "good.pdf")
     (tmp_path / "unreadable.pdf").mkdir()
@@ -536,7 +533,6 @@ def test_a_lit_review_batch_records_a_pdf_it_cannot_read(model, tmp_path):
     assert (summary["overall_score"], summary["failed_evaluations"]) == (90.0, 1)
 
 
-@pytest.mark.xfail(strict=True, reason="a summary with nothing scored is never written")
 @pytest.mark.parametrize(
     "summarize, entry, stale",
     [
@@ -567,9 +563,6 @@ def test_a_batch_where_every_evaluation_failed_still_writes_its_summary(
     }
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a citation rerun skips an entry with empty metrics"
-)
 def test_a_citation_f1_rerun_retries_a_paper_without_metrics(
     scholar, citation_steps, tmp_path
 ):

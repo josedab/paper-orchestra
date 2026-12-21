@@ -674,7 +674,7 @@ def review_citation_f1_batch(
     def process_review_paper(paper_id: str):
         try:
             with results_lock:
-                if "metrics" in all_results.get(paper_id, {}):
+                if all_results.get(paper_id, {}).get("metrics"):
                     print(f"Skipping already processed paper '{paper_id}'.")
                     return
 
@@ -820,39 +820,34 @@ def analyze_citation_metrics(json_file_path: str):
         for key in count_keys:
             count_sums[key] += counts_dict.get(key, 0)
 
-    if valid_papers_count == 0:
-        print(
-            f"No papers found with metrics. Failed evaluations: {failed_evaluations}."
-        )
-        return
-
     print(f"\nAggregated Results over {valid_papers_count} papers:")
     print(f"Failed evaluations (not averaged): {failed_evaluations}")
     print("=" * 60)
-
-    print(f"{'Metric':<30} | {'Average':<10}")
-    print("-" * 60)
 
     overall_metrics = {
         "scored_papers": valid_papers_count,
         "failed_evaluations": failed_evaluations,
     }
 
-    for key in score_keys:
-        avg = sums[key] / valid_papers_count
-        label = key.replace("_", " ").title()
-        print(f"{label:<30} | {avg:.4f}")
-        overall_metrics[key] = avg
+    if valid_papers_count:
+        print(f"{'Metric':<30} | {'Average':<10}")
+        print("-" * 60)
 
-    print("-" * 60)
-    overall_metrics["counts"] = {}
-    for key in count_keys:
-        avg = count_sums[key] / valid_papers_count
-        label = key.replace("_", " ").title()
-        print(f"{label:<30} | {avg:.2f}")
-        overall_metrics["counts"][key] = avg
+        for key in score_keys:
+            avg = sums[key] / valid_papers_count
+            label = key.replace("_", " ").title()
+            print(f"{label:<30} | {avg:.4f}")
+            overall_metrics[key] = avg
 
-    print("=" * 60)
+        print("-" * 60)
+        overall_metrics["counts"] = {}
+        for key in count_keys:
+            avg = count_sums[key] / valid_papers_count
+            label = key.replace("_", " ").title()
+            print(f"{label:<30} | {avg:.2f}")
+            overall_metrics["counts"][key] = avg
+
+        print("=" * 60)
 
     json_data["overall_metrics"] = overall_metrics
     with open(json_file_path, "w") as f:
