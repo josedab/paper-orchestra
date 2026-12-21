@@ -439,7 +439,7 @@ def _classify(error: Exception) -> Exception:
     if status is not None or retry_after is not None:
         return ProviderError(
             str(error),
-            permanent=status in PERMANENT_STATUS_CODES,
+            permanent=None if status is None else status in PERMANENT_STATUS_CODES,
             retry_after=retry_after,
         )
     if isinstance(error, TimeoutError):

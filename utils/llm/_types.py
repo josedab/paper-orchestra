@@ -126,8 +126,9 @@ class CallFailed(RuntimeError):
 
 
 class ProviderError(Exception):
+    # permanent=None leaves the decision to the retry loop's message check.
     def __init__(
-        self, message: str, *, permanent: bool, retry_after: float | None = None
+        self, message: str, *, permanent: bool | None, retry_after: float | None = None
     ):
         self.permanent = permanent
         self.retry_after = retry_after
