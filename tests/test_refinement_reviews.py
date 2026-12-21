@@ -20,7 +20,15 @@ REPLIES = {
 }
 
 
-def run_refinement(tmp_path, monkeypatch, reviews, failures={}, replies={}):
+def run_refinement(
+    tmp_path,
+    monkeypatch,
+    reviews,
+    failures={},
+    replies={},
+    max_reflections=1,
+    compiles=lambda name: True,
+):
     reviews = iter(reviews)
     calls = {
         llm.parse_json_and_latex: "refinement",
@@ -43,7 +51,8 @@ def run_refinement(tmp_path, monkeypatch, reviews, failures={}, replies={}):
         return {**REPLIES, **replies}[call]
 
     for name, stub in {
-        "compile_latex": lambda cwd, pdf, name: Path(pdf).write_bytes(b"%PDF"),
+        "compile_latex": lambda cwd, pdf, name: compiles(name)
+        and Path(pdf).write_bytes(b"%PDF"),
         "pdf_to_grid_images": lambda pdf, output_dir: [],
         "load_paper": lambda pdf_path: "paper text",
         "perform_review_agentreview": review,
@@ -57,7 +66,7 @@ def run_refinement(tmp_path, monkeypatch, reviews, failures={}, replies={}):
         str(tmp_path / "log.md"),
         str(tmp_path / "citation_map.json"),
         str(tmp_path / "guidelines.md"),
-        max_reflections=1,
+        max_reflections=max_reflections,
         work_dir=str(tmp_path / "work"),
     )
     agent.run(str(tmp_path / "draft.tex"))
@@ -198,8 +207,23 @@ def test_a_failed_formatting_review_is_not_read_as_no_issues(
 
 @pytest.mark.parametrize(
     "formatting_review",
-    [[{"detected_issue": "Figure 1 is too wide."}], {"Overall": 5}],
-    ids=["list", "no_known_keys"],
+    [
+        [{"detected_issue": "Figure 1 is too wide."}],
+        {"Overall": 5},
+        pytest.param(
+            {"other_issues": [{"detected_issue": True}]},
+            marks=pytest.mark.xfail(
+                strict=True, reason="a non-text issue raises out of run()"
+            ),
+        ),
+        pytest.param(
+            {"figure_and_tables": "Figure 1 is too wide."},
+            marks=pytest.mark.xfail(
+                strict=True, reason="an unreadable figure list reads as no issues"
+            ),
+        ),
+    ],
+    ids=["list", "no_known_keys", "issue_that_is_not_text", "figures_as_text"],
 )
 def test_a_malformed_formatting_review_is_a_failed_review(
     tmp_path, monkeypatch, capsys, formatting_review
@@ -215,6 +239,113 @@ def test_a_malformed_formatting_review_is_a_failed_review(
     assert agent.current_tex == "revised tex"
     assert agent.outcome.details["reviews_failed"] == 1
     assert agent.outcome.degraded[0].startswith("formatting review failed")
+
+
+@pytest.mark.parametrize(
+    "formatting_review",
+    [
+        pytest.param(
+            {
+                "figure_and_tables": [
+                    {"figure": "Figure 1", "detected_issue": "too wide"}
+                ]
+            },
+            marks=pytest.mark.xfail(
+                strict=True, reason="a list of figure issues reads as no issues"
+            ),
+        ),
+        pytest.param(
+            {"figure_and_tables": {"Figure 1": "too wide"}},
+            marks=pytest.mark.xfail(
+                strict=True, reason="figure issues given as text read as no issues"
+            ),
+        ),
+        {"other_issues": "The abstract runs into the margin."},
+        {"other_issues": ["The abstract runs into the margin."]},
+    ],
+    ids=["figure_list", "figure_text", "other_text", "other_text_list"],
+)
+def test_formatting_issues_in_another_shape_still_get_fixed(
+    tmp_path, monkeypatch, capsys, formatting_review
+):
+    agent = run_refinement(
+        tmp_path,
+        monkeypatch,
+        [GOOD, GOOD],
+        replies={"formatting_review": formatting_review},
+    )
+
+    assert "No critical formatting issues found" not in capsys.readouterr().out
+    assert agent.current_tex == "formatted"
+    assert agent.outcome.degraded == ()
+
+
+def test_a_canonical_formatting_review_comes_back_unchanged(tmp_path, monkeypatch):
+    canonical = {
+        "figure_and_tables": {
+            "Figure 1": {"detected_issue": "too wide", "suggested_fix": "scale"},
+            "Table 1": {"detected_issue": "None", "suggested_fix": "None"},
+        },
+        "other_issues": [
+            {
+                "page": 2,
+                "element": "Section 3, Paragraph 1",
+                "detected_issue": "overfull line",
+                "suggested_fix": "rephrase",
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        content_refinement_agent, "pdf_to_grid_images", lambda pdf, output_dir: []
+    )
+    monkeypatch.setattr(
+        content_refinement_agent.llm,
+        "generate",
+        lambda model, parts, **kwargs: json.loads(json.dumps(canonical)),
+    )
+    (tmp_path / "guidelines.md").write_text("Eight pages.")
+    agent = ContentRefinementAgent(
+        str(tmp_path / "log.md"),
+        str(tmp_path / "citation_map.json"),
+        str(tmp_path / "guidelines.md"),
+        work_dir=str(tmp_path / "work"),
+    )
+
+    review = agent._get_formatting_review("paper.pdf", "fmt_loop_1")
+
+    assert json.dumps(review) == json.dumps(canonical)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="an uncompilable revision or formatting fix is not degraded"
+)
+def test_uncompilable_revisions_and_formatting_fixes_are_degraded(
+    tmp_path, monkeypatch
+):
+    issue = {"Figure 1": {"detected_issue": "too wide", "suggested_fix": "scale"}}
+
+    agent = run_refinement(
+        tmp_path,
+        monkeypatch,
+        [GOOD],
+        replies={"formatting_review": {"figure_and_tables": issue}},
+        max_reflections=3,
+        compiles=lambda name: name == "initial_draft",
+    )
+
+    assert agent.outcome.degraded == (
+        "revision 1 did not compile",
+        "revision 2 did not compile",
+        "revision 3 did not compile",
+        "formatting fix did not compile",
+    )
+    assert agent.outcome.details == {
+        "reviews_failed": 0,
+        "revisions_attempted": 3,
+        "revisions_uncompilable": 3,
+        "revisions_accepted": 0,
+    }
+    assert agent.current_tex == DRAFT
 
 
 def test_a_round_without_latex_is_recorded_as_degraded(tmp_path, monkeypatch):
