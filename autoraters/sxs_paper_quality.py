@@ -15,35 +15,14 @@
 import json
 import os
 import threading
-import base64
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from google.genai import types
-import pymupdf  # type: ignore
-
-from utils.pdf_utils import load_paper
-from utils.llm_backend_utils import get_llm_parser
-from utils.gemini_utils import call_gemini_with_contents
-from utils.openai_utils import call_openai_models_with_content
+from utils import llm
 from autoraters.prompts.sxs_quality_prompts import sxs_paper_quality_system_prompt
 
 # Global lock for file writing
 FILE_LOCK = threading.Lock()
-
-
-def get_pdf_page_images_base64(pdf_path, max_pages=None):
-    doc = pymupdf.open(pdf_path)
-    b64_images = []
-    for i, page in enumerate(doc):
-        if max_pages and i >= max_pages:
-            break
-        # Extract image bytes at screen resolution
-        pix = page.get_pixmap()
-        img_bytes = pix.tobytes("jpeg")
-        b64_str = base64.b64encode(img_bytes).decode("utf-8")
-        b64_images.append(b64_str)
-    return b64_images
 
 
 def rate_sxs_paper_quality(
@@ -55,86 +34,28 @@ def rate_sxs_paper_quality(
 
     prompt_text = "Task: Compare the overall scientific contribution, technical depth, formatting, presentation, and writing quality of these two papers side by side."
 
-    is_openai = (
-        "gpt" in model_name.lower()
-        or "o1" in model_name.lower()
-        or "o3" in model_name.lower()
-    )
-
     while (not succeed) and cur_try < max_retries:
         try:
-            if is_openai:
-                # Setup OpenAI content payload
-                paper1_text = load_paper(paper1_path, min_size=100)
-                paper2_text = load_paper(paper2_path, min_size=100)
+            with open(paper1_path, "rb") as f1, open(paper2_path, "rb") as f2:
+                pdf1_bytes = f1.read()
+                pdf2_bytes = f2.read()
 
-                content = []
-                content.append(
-                    {"type": "text", "text": "Paper 1 Text:\n" + paper1_text}
-                )
-                content.append({"type": "text", "text": "Paper 1 Visual Pages:"})
-
-                for b64_img in get_pdf_page_images_base64(paper1_path, max_pages=15):
-                    content.append(
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"},
-                        }
-                    )
-
-                content.append(
-                    {"type": "text", "text": "Paper 2 Text:\n" + paper2_text}
-                )
-                content.append({"type": "text", "text": "Paper 2 Visual Pages:"})
-
-                for b64_img in get_pdf_page_images_base64(paper2_path, max_pages=15):
-                    content.append(
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"},
-                        }
-                    )
-
-                content.append({"type": "text", "text": prompt_text})
-
-                response_dict = call_openai_models_with_content(
-                    content=content,
-                    model_name=model_name,
-                    result_parsing_func=get_llm_parser(model_name, return_json=True),
-                    check_parsed_response_not_none=True,
-                    system_prompt=sxs_paper_quality_system_prompt,
-                )
-            else:
-                # Setup Gemini
-                with open(paper1_path, "rb") as f1, open(paper2_path, "rb") as f2:
-                    pdf1_bytes = f1.read()
-                    pdf2_bytes = f2.read()
-
-                contents = [
-                    types.Part.from_text(text="Paper 1:"),
-                    types.Part.from_bytes(data=pdf1_bytes, mime_type="application/pdf"),
-                    types.Part.from_text(text="\n\nPaper 2:"),
-                    types.Part.from_bytes(data=pdf2_bytes, mime_type="application/pdf"),
-                    types.Part.from_text(text="\n\n" + prompt_text),
-                ]
-
-                response_dict = call_gemini_with_contents(
-                    contents=contents,
-                    model_name=model_name,
-                    result_parsing_func=get_llm_parser(model_name, return_json=True),
-                    generation_configs={
-                        "temperature": 0.0,
-                        "system_instruction": sxs_paper_quality_system_prompt,
-                    },
-                    check_parsed_response_not_none=True,
-                )
+            response = llm.generate(
+                model_name,
+                [
+                    "Paper 1:",
+                    llm.Pdf(pdf1_bytes),
+                    "\n\nPaper 2:",
+                    llm.Pdf(pdf2_bytes),
+                    "\n\n" + prompt_text,
+                ],
+                system=sxs_paper_quality_system_prompt,
+                temperature=0.0,
+                parse=llm.parse_json,
+            )
 
             succeed = True
-            return (
-                response_dict.get("parsed_response", response_dict)
-                if isinstance(response_dict, dict)
-                else response_dict
-            )
+            return response
 
         except Exception as e:
             print(

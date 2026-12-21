@@ -16,7 +16,7 @@ import os
 import json
 import numpy as np
 
-from utils.gemini_utils import call_gemini_with_text_prompt
+from utils import llm
 
 # --- AGENTREVIEW SPECIFIC CONSTANTS (From role_descriptions.py) ---
 
@@ -134,15 +134,15 @@ Here is the paper you are asked to review:
         parsed_reviews = []
         for i in range(num_review_ensemble):
             print(f"Generating ensemble review {i + 1}/{num_review_ensemble}...")
-            response = call_gemini_with_text_prompt(
-                prompt=base_prompt,
-                model_name=model_name,
-                generation_configs={
-                    "temperature": temperature,
-                    "system_instruction": reviewer_system_prompt,
-                },
+            parsed_reviews.append(
+                llm.generate(
+                    model_name,
+                    [base_prompt],
+                    system=reviewer_system_prompt,
+                    temperature=temperature,
+                    parse=llm.parse_json,
+                )
             )
-            parsed_reviews.append(response["parsed_response"])
         review = get_meta_review(model_name, temperature, parsed_reviews)
         if review is None:
             review = parsed_reviews[0]
@@ -169,15 +169,13 @@ Here is the paper you are asked to review:
             if scores:
                 review[score] = int(round(np.mean(scores)))
     else:
-        response = call_gemini_with_text_prompt(
-            prompt=base_prompt,
-            model_name=model_name,
-            generation_configs={
-                "temperature": temperature,
-                "system_instruction": reviewer_system_prompt,
-            },
+        review = llm.generate(
+            model_name,
+            [base_prompt],
+            system=reviewer_system_prompt,
+            temperature=temperature,
+            parse=llm.parse_json,
         )
-        review = response["parsed_response"]
     return review
 
 
@@ -197,15 +195,11 @@ Review {i + 1}/{len(reviews)}:
 ```
 """
     base_prompt = AGENTREVIEW_INSTRUCTIONS + review_text
-    response = call_gemini_with_text_prompt(
-        prompt=base_prompt,
-        model_name=model,
-        generation_configs={
-            "temperature": temperature,
-            "system_instruction": meta_reviewer_system_prompt.format(
-                reviewer_count=len(reviews)
-            ),
-        },
+    meta_review = llm.generate(
+        model,
+        [base_prompt],
+        system=meta_reviewer_system_prompt.format(reviewer_count=len(reviews)),
+        temperature=temperature,
+        parse=llm.parse_json,
     )
-    meta_review = response["parsed_response"]
     return meta_review
