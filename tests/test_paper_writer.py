@@ -66,12 +66,15 @@ def test_refinement_without_a_toolchain_keeps_the_draft(fake_agents, paper_dirs)
     assert fake_agents.counts["ContentRefinementAgent"] == 2
 
 
-def test_template_draft_never_replaces_the_section_draft(fake_agents, paper_dirs):
+@pytest.mark.parametrize("path_type", [str, Path])
+def test_template_draft_never_replaces_the_section_draft(
+    fake_agents, paper_dirs, path_type
+):
     run_dir, template_dir = paper_dirs
     (template_dir / "raw_draft_paper.tex").write_text("A template draft.\n")
     fake_agents.raise_on["ContentRefinementAgent"] = 1
 
-    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    assert paper_writer.write_single_paper(path_type(run_dir), path_type(template_dir))
 
     assert fake_agents.counts["SectionWritingAgent"] == 1
     assert fake_agents.counts["ContentRefinementAgent"] == 2

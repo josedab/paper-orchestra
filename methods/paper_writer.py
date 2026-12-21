@@ -346,6 +346,8 @@ def write_single_paper(
     resume: bool = False,
 ):
     time_log = {"Start_Time_Absolute": time.time()}
+    base_dir = os.fspath(base_dir)
+    latex_template_dir = os.fspath(latex_template_dir)
     research_cutoff = research_cutoff or datetime.now().strftime("%Y-%m")
 
     materials_dir = osp.join(base_dir, "raw_materials")
