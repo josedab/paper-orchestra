@@ -32,6 +32,9 @@ class FakeCopilotClient:
         self.replies = []
         self.start_errors = []
         self.abort_error = None
+        self.delete_error = None
+        self.hanging = set()
+        self.stop_delay = 0.0
         self.connected = False
         self.spawns = 0
         self.gate = threading.Event()
@@ -40,7 +43,9 @@ class FakeCopilotClient:
         self.session_gate.set()
         self.base_directories = []
         self.calls = []
+        self.finished = []
         self.created = []
+        self.sessions = {}
         self.sends = []
         self.aborted = []
         self.deleted = []
@@ -57,8 +62,17 @@ class FakeCopilotClient:
     def _record(self, name):
         self.calls.append((name, threading.current_thread()))
 
+    async def _hang_while_listed(self, name):
+        while name in self.hanging:
+            await asyncio.sleep(0.005)
+
+    def _disconnect(self):
+        self.connected = False
+        self.sessions.clear()
+
     async def start(self):
         self._record("start")
+        await self._hang_while_listed("start")
         if self.start_errors:
             raise self.start_errors.pop(0)
         if not self.connected:
@@ -67,11 +81,16 @@ class FakeCopilotClient:
 
     async def stop(self):
         self._record("stop")
-        self.connected = False
+        await self._hang_while_listed("stop")
+        await asyncio.sleep(self.stop_delay)
+        self._disconnect()
+        self.finished.append("stop")
 
     async def force_stop(self):
         self._record("force_stop")
-        self.connected = False
+        await self._hang_while_listed("force_stop")
+        self._disconnect()
+        self.finished.append("force_stop")
 
     async def get_auth_status(self):
         self._record("get_auth_status")
@@ -100,10 +119,15 @@ class FakeCopilotClient:
                 "working_directory": working_directory,
             }
         )
-        return FakeSession(self, f"session-{len(self.created)}")
+        session = FakeSession(self, f"session-{len(self.created)}")
+        self.sessions[session.session_id] = session
+        return session
 
     async def delete_session(self, session_id):
         self._record("delete_session")
+        if self.delete_error is not None:
+            raise self.delete_error
+        self.sessions.pop(session_id, None)
         self.deleted.append(session_id)
 
 

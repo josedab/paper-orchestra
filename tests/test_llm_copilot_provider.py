@@ -74,7 +74,14 @@ def eventually(predicate, timeout=5.0):
 
 def in_background(call, *args):
     result = []
-    threading.Thread(target=lambda: result.append(call(*args)), daemon=True).start()
+
+    def run():
+        try:
+            result.append(call(*args))
+        except Exception as error:
+            result.append(error)
+
+    threading.Thread(target=run, daemon=True).start()
     return result
 
 
@@ -460,6 +467,73 @@ def test_a_runtime_that_exited_while_idle_is_restarted_by_the_next_turn(
 
     assert provider.complete("gpt-5", ask("Again.")) == "ok"
     assert fake.spawns == 2
+
+
+def test_a_start_that_times_out_finishes_its_cleanup_before_the_error_returns(
+    monkeypatch, make_provider
+):
+    monkeypatch.setattr(_copilot, "START_TIMEOUT_S", 0.05)
+    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake.hanging.add("start")
+    fake.stop_delay = 0.2
+    provider = make_provider(fake)
+
+    with pytest.raises(ProviderError, match="did not start in time"):
+        provider.complete("gpt-5", ask("Hi."))
+
+    assert fake.finished == ["stop"]
+    fake.hanging.clear()
+    assert provider.complete("gpt-5", ask("Again.")) == "ok"
+
+
+def test_a_session_that_cannot_be_deleted_retires_the_runtime(make_provider):
+    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    fake.delete_error = RuntimeError("the runtime did not delete the session")
+    provider = make_provider(fake)
+
+    for n in range(6):
+        assert provider.complete("gpt-5", ask(f"Call {n}.")) == "ok"
+
+    assert fake.sessions == {}
+    assert fake.count("force_stop") == 6
+
+
+def test_close_lets_a_turn_in_flight_delete_its_session_before_stopping(
+    make_provider,
+):
+    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    provider = make_provider(fake)
+    fake.gate.clear()
+    call = in_background(provider.complete, "gpt-5", ask("Hi."))
+    assert eventually(lambda: fake.in_flight == 1)
+
+    provider.close()
+
+    cleanup = [name for name, _ in fake.calls if name in ("delete_session", "stop")]
+    assert cleanup == ["delete_session", "stop"]
+    assert eventually(lambda: call), "the call in flight never returned"
+    assert isinstance(call[0], ProviderError) and call[0].permanent is True
+
+
+@pytest.mark.parametrize(
+    "hanging", [{"stop"}, {"stop", "force_stop"}], ids=["stop-hangs", "both-hang"]
+)
+def test_close_gives_stop_and_force_stop_their_own_deadlines(
+    monkeypatch, make_provider, hanging
+):
+    monkeypatch.setattr(_copilot, "STOP_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(_copilot, "FORCE_STOP_TIMEOUT_S", 0.05, raising=False)
+    fake = FakeCopilotClient([copilot_model("gpt-5")])
+    provider = make_provider(fake)
+    provider.complete("gpt-5", ask("Hi."))
+    loop_thread = fake.calls[0][1]
+    fake.hanging |= hanging
+
+    provider.close()
+
+    stops = [name for name, _ in fake.calls if name in ("stop", "force_stop")]
+    assert stops == ["stop", "force_stop"]
+    assert not loop_thread.is_alive()
 
 
 def test_close_is_idempotent_and_only_the_creating_process_may_close(
