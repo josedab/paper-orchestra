@@ -360,7 +360,7 @@ def test_a_failed_start_leaves_no_client_and_the_next_call_starts_again(
     with pytest.raises(ProviderError, match="runtime failed to spawn") as caught:
         provider.complete("gpt-5", ask("Hi."))
 
-    assert caught.value.permanent is False
+    assert caught.value.permanent is None
     assert fake.count("stop") == 1
     assert provider.complete("gpt-5", ask("Again.")) == "ok"
     assert len(fake.base_directories) == 2

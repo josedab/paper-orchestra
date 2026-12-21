@@ -456,7 +456,7 @@ def _start_failure(error: BaseException) -> BaseException:
         return error
     classified = _classify(error)
     if classified is error:
-        return ProviderError(f"Copilot did not start: {error}", permanent=False)
+        return ProviderError(f"Copilot did not start: {error}", permanent=None)
     return classified
 
 
