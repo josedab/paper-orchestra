@@ -55,20 +55,15 @@ def render_plot(code: str, timeout: float = 60) -> RenderResult:
             )
         finally:
             _stop_group(child)
+        if (work / "done").is_file():
+            figure = (work / "figure.jpg").read_bytes()
+            return RenderResult(base64_image=base64.b64encode(figure).decode("ascii"))
         error = work / "error.txt"
-        if child.returncode != 0:
-            if error.is_file():
-                return RenderResult(error=error.read_text(encoding="utf-8"))
-            return RenderResult(
-                error=f"Plot process exited with status {child.returncode}."
-            )
-        figure = work / "figure.jpg"
-        if not figure.is_file():
-            return RenderResult(
-                error="Plot code finished but left no open matplotlib figure to save."
-            )
+        if error.is_file():
+            return RenderResult(error=error.read_text(encoding="utf-8"))
         return RenderResult(
-            base64_image=base64.b64encode(figure.read_bytes()).decode("ascii")
+            error="Plot code ended before the figure was saved"
+            f" (exit status {child.returncode})."
         )
 
 
@@ -93,21 +88,23 @@ def _render(orphan_timeout: str) -> None:
     signal.signal(signal.SIGALRM, lambda *_: os.killpg(os.getpgrp(), signal.SIGKILL))
     signal.alarm(int(orphan_timeout))
     work = Path.cwd()
-    figure = work / "figure.jpg"
     try:
         import matplotlib.pyplot as plt
 
         source = (work / "plot.py").read_text(encoding="utf-8")
         exec(compile(source, "plot.py", "exec"), {"__name__": "__main__"})
-        figure.unlink(missing_ok=True)
         if plt.get_fignums():
-            plt.savefig(figure, format="jpeg", bbox_inches="tight", dpi=300)
+            plt.savefig(
+                work / "figure.jpg", format="jpeg", bbox_inches="tight", dpi=300
+            )
+            (work / "done").touch()
+            return
+        error = "Plot code finished but left no open matplotlib figure to save."
     except Exception as e:
         lines = traceback.format_exception(type(e), e, e.__traceback__.tb_next)
-        (work / "error.txt").write_text(
-            "".join(lines).rstrip()[-8000:], encoding="utf-8"
-        )
-        sys.exit(1)
+        error = "".join(lines).rstrip()[-8000:]
+    (work / "error.txt").write_text(error, encoding="utf-8")
+    sys.exit(1)
 
 
 if __name__ == "__main__":

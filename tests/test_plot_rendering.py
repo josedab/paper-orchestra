@@ -107,7 +107,6 @@ open({str(helper)!r}, "w").write(str(subprocess.Popen(["sleep", "60"]).pid))
     assert stopped(int(helper.read_text()))
 
 
-@pytest.mark.xfail(strict=True, reason="sys.exit skips the runner's own save")
 def test_early_exit_with_its_own_jpeg_is_a_failed_render():
     code = (
         "import sys\n"
