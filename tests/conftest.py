@@ -244,6 +244,8 @@ def _fingerprint(data):
 
 
 import json
+import re
+import subprocess
 import threading
 from collections import Counter
 from pathlib import Path
@@ -519,3 +521,36 @@ def misconfigured_calls():
     timer.cancel()
     if timer.is_alive():
         timer.join()
+
+
+@pytest.fixture
+def fake_tex(monkeypatch):
+    tex = SimpleNamespace(commands=[])
+
+    def run(command, cwd=None, timeout=None, **kwargs):
+        program, name = command[0], Path(command[-1]).stem
+        tex.commands.append((program, name))
+        directory = Path(cwd)
+        if program == "pdflatex":
+            (directory / f"{name}.pdf").write_bytes(b"%PDF-1.4\n")
+            (directory / f"{name}.log").write_text(
+                f"Output written on {name}.pdf (1 page).\n"
+            )
+            return subprocess.CompletedProcess(command, 0, "", "")
+        source = (directory / f"{name}.tex").read_text()
+        missing = [
+            f"{database.strip()}.bib"
+            for databases in re.findall(r"\\bibliography\{([^}]*)\}", source)
+            for database in databases.split(",")
+            if not (directory / f"{database.strip()}.bib").exists()
+        ]
+        (directory / f"{name}.bbl").write_text(
+            "\\begin{thebibliography}{1}\n\\end{thebibliography}\n"
+        )
+        (directory / f"{name}.blg").write_text(
+            "".join(f"I couldn't open database file {bib}\n" for bib in missing)
+        )
+        return subprocess.CompletedProcess(command, 2 if missing else 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return tex
