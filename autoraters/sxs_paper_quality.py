@@ -86,8 +86,16 @@ def _process_and_save_single_sxs(
     """
     Helper function to run inside the thread. Rates SxS paper quality twice (both orders) and aggregates.
     """
-    rating1 = rate_sxs_paper_quality(paper1_path, paper2_path, model_name=model_name)
-    rating2 = rate_sxs_paper_quality(paper2_path, paper1_path, model_name=model_name)
+    try:
+        rating1 = rate_sxs_paper_quality(
+            paper1_path, paper2_path, model_name=model_name
+        )
+        rating2 = rate_sxs_paper_quality(
+            paper2_path, paper1_path, model_name=model_name
+        )
+    except llm.CallFailed as error:
+        print(f"❌ [{paper_id}] Rating failed: {error}", flush=True)
+        return paper_id, False
 
     if not rating1 or not rating2:
         print(

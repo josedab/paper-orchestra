@@ -207,7 +207,6 @@ SXS_BATCHES = {
 }
 
 
-@pytest.mark.xfail(strict=True, reason="one failed pair aborts the batch")
 @pytest.mark.parametrize("batch", SXS_BATCHES)
 def test_a_failed_sxs_pair_leaves_the_rest_of_the_batch(monkeypatch, tmp_path, batch):
     def generate(model, parts, **kwargs):

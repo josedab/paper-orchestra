@@ -85,8 +85,12 @@ def _process_and_save_single_sxs(
         print(f"Error reading paper 2 {paper2_path}: {e}")
         return paper_id, False
 
-    rating1 = rate_sxs_lit_review(paper1_text, paper2_text, model_name=model_name)
-    rating2 = rate_sxs_lit_review(paper2_text, paper1_text, model_name=model_name)
+    try:
+        rating1 = rate_sxs_lit_review(paper1_text, paper2_text, model_name=model_name)
+        rating2 = rate_sxs_lit_review(paper2_text, paper1_text, model_name=model_name)
+    except llm.CallFailed as error:
+        print(f"❌ [{paper_id}] Rating failed: {error}", flush=True)
+        return paper_id, False
 
     if not rating1 or not rating2:
         print(
