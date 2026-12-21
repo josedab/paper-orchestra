@@ -12,7 +12,13 @@ from pathlib import Path
 import PIL.Image
 import pytest
 
-from llm_fakes import FakeCopilot, JsonRpcError, RuntimeCrash, copilot_model
+from llm_fakes import (
+    FakeCopilot,
+    FakeCopilotClient,
+    JsonRpcError,
+    RuntimeCrash,
+    copilot_model,
+)
 from utils import llm
 from utils.llm import _copilot, _core
 from utils.llm._copilot import (
@@ -736,6 +742,113 @@ def test_a_call_submitted_while_close_runs_cannot_start_a_runtime(
     assert isinstance(late[0], ProviderError) and late[0].permanent is True
     assert len(fake.clients) == 1
     assert not fake.clients[0].connected
+
+
+@pytest.mark.parametrize("first_stop", ["slow", "finished"])
+def test_a_session_opened_as_its_runtime_was_retired_is_not_used(
+    monkeypatch, make_provider, first_stop
+):
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    provider = make_provider(fake)
+    fake.session_gate.clear()
+    held = in_background(provider.complete, "gpt-5", ask("Held."))
+    assert eventually(lambda: fake.count("create_session") == 1)
+    if first_stop == "slow":
+        fake.hanging.add("force_stop")
+    with monkeypatch.context() as short:
+        short.setattr(_copilot, "START_TIMEOUT_S", 0.05)
+        with pytest.raises(ProviderError, match="did not open a session"):
+            provider.complete("gpt-5", ask("Retires the runtime."))
+    if first_stop == "finished":
+        assert eventually(lambda: fake.finished == ["force_stop"])
+    fake.session_gate.set()
+
+    assert eventually(lambda: held), "the held call never returned"
+    assert isinstance(held[0], ProviderError) and held[0].permanent is False
+    assert fake.sends == []
+    fake.hanging.clear()
+    assert eventually(lambda: not any(client.connected for client in fake.clients))
+
+
+@pytest.mark.parametrize("failure", ["raises", "times out"])
+def test_close_stops_a_retired_runtime_whose_force_stop_failed(
+    monkeypatch, make_provider, failure
+):
+    monkeypatch.setattr(_copilot, "FORCE_STOP_TIMEOUT_S", 0.05)
+    failed = threading.Event()
+
+    class Client(FakeCopilotClient):
+        async def force_stop(self):
+            if failed.is_set():
+                return await super().force_stop()
+            self.service.record("force_stop")
+            try:
+                if failure == "times out":
+                    await asyncio.sleep(5)
+                raise OSError("the runtime did not exit")
+            finally:
+                failed.set()
+
+    fake = FakeCopilot([copilot_model("gpt-5")], client_class=Client)
+    fake.delete_error = RuntimeError("the runtime did not delete the session")
+    provider = make_provider(fake)
+    assert provider.complete("gpt-5", ask("Retires its runtime.")) == "ok"
+    assert failed.wait(5)
+    fake.delete_error = None
+    assert provider.complete("gpt-5", ask("Runs on a new one.")) == "ok"
+
+    provider.close()
+
+    assert [client.connected for client in fake.clients] == [False, False]
+    assert fake.sessions == {}
+
+
+def test_close_names_the_runtimes_it_could_not_stop(make_provider, capsys):
+    class Client(FakeCopilotClient):
+        async def force_stop(self):
+            self.service.record("force_stop")
+            raise OSError("the runtime did not exit")
+
+    fake = FakeCopilot([copilot_model("gpt-5")], client_class=Client)
+    fake.delete_error = RuntimeError("the runtime did not delete the session")
+    provider = make_provider(fake)
+    assert provider.complete("gpt-5", ask("Retires its runtime.")) == "ok"
+    capsys.readouterr()
+
+    provider.close()
+
+    warning = capsys.readouterr().out
+    assert "1 Copilot runtime(s) did not stop" in warning
+    assert fake.base_directories[0] in warning
+
+
+def test_close_during_a_cold_start_keeps_runtime_directories_inside_its_own(
+    monkeypatch, tmp_path, make_provider
+):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    provider = make_provider(fake)
+    entered, release = threading.Event(), threading.Event()
+    start = CopilotProvider._start
+
+    def start_after_release(self, *args):
+        entered.set()
+        release.wait(5)
+        return start(self, *args)
+
+    monkeypatch.setattr(CopilotProvider, "_start", start_after_release)
+    call = in_background(provider.complete, "gpt-5", ask("Hi."))
+    assert entered.wait(5)
+    closer = threading.Thread(target=provider.close, daemon=True)
+    closer.start()
+    assert eventually(lambda: provider._closed)
+    release.set()
+    closer.join(10)
+
+    assert eventually(lambda: call), "the call never returned"
+    # A build that was already queued gets a moment to create its directory.
+    eventually(lambda: fake.base_directories, timeout=1)
+    assert [path.name for path in tmp_path.glob("runtime-*")] == []
 
 
 def test_a_call_bound_to_a_retired_runtime_is_checked_again_before_any_session(
