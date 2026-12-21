@@ -152,12 +152,7 @@ class CopilotProvider:
         shutil.rmtree(base_directory, ignore_errors=True)
 
     def _call(self, coroutine: Any, timeout: float) -> Any:
-        try:
-            loop = self._running_loop()
-        except ProviderError:
-            coroutine.close()
-            raise
-        future = asyncio.run_coroutine_threadsafe(self._tracked(coroutine), loop)
+        future = self._submit(coroutine)
         if not concurrent.futures.wait([future], timeout=timeout).done:
             future.cancel()
             raise ProviderError(
@@ -170,9 +165,10 @@ class CopilotProvider:
                 "The Copilot provider closed during the call.", permanent=True
             ) from None
 
-    def _running_loop(self) -> asyncio.AbstractEventLoop:
+    def _submit(self, coroutine: Any) -> concurrent.futures.Future:
         with self._lock:
             if self._closed:
+                coroutine.close()
                 raise ProviderError("The Copilot provider is closed.", permanent=True)
             if self._loop is None:
                 self._base_directory = tempfile.mkdtemp(
@@ -193,7 +189,11 @@ class CopilotProvider:
                 # pool's hook first. The hook also runs when a multiprocessing worker
                 # exits.
                 threading._register_atexit(self.close)
-            return self._loop
+            # Handing the task to the loop under the lock queues it before any
+            # shutdown that close() schedules, so the shutdown finds and cancels it.
+            return asyncio.run_coroutine_threadsafe(
+                self._tracked(coroutine), self._loop
+            )
 
     async def _tracked(self, coroutine: Any) -> Any:
         task = asyncio.current_task()
