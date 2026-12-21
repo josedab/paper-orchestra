@@ -80,10 +80,7 @@ def _stages(run: _PaperRun):
         "writer_model_name": run.writer_model_name,
         "research_cutoff": run.research_cutoff,
     }
-    if run.use_plotting:
-        figure_inputs, figure_stages = {}, ("plotting",)
-    else:
-        figure_inputs, figure_stages = {"figures": run.user_figures_dir}, ()
+    figure_stages = ("plotting",) if run.use_plotting else ()
 
     stages = (
         Stage(
@@ -131,8 +128,11 @@ def _stages(run: _PaperRun):
             inputs={
                 "idea": run.idea_file_path,
                 "experimental_log": run.experimental_log_file_path,
-                "guidelines": run.guidelines_source_path,
-                **figure_inputs,
+                "outline": run.outline_v1_path,
+                "citation_map": run.citation_map_path,
+                "template": run.latex_template_path,
+                "guidelines": run.guidelines_path,
+                "figures": run.figures_dir,
             },
             settings={"writer_model_name": run.writer_model_name},
             outputs=("latex_writeup/raw_draft_paper.tex",),
@@ -142,9 +142,9 @@ def _stages(run: _PaperRun):
             name="refinement",
             version="1",
             inputs={
+                "latex_writeup": run.latex_writeup_dir,
                 "experimental_log": run.experimental_log_file_path,
-                "latex_template_dir": run.latex_template_dir,
-                **figure_inputs,
+                "citation_map": run.citation_map_path,
             },
             settings={"reflection_model_name": run.reflection_model_name},
             outputs=(

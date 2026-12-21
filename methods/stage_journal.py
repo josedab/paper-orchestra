@@ -36,12 +36,14 @@ def _hash(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+_JUNK_FILE_NAMES = {".DS_Store"}
+
+
 def _files(directory: Path):
     return (
         file
         for file in directory.rglob("*")
-        if file.is_file()
-        and not any(part.startswith(".") for part in file.relative_to(directory).parts)
+        if file.is_file() and file.name not in _JUNK_FILE_NAMES
     )
 
 

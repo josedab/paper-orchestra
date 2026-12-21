@@ -250,6 +250,83 @@ def test_resume_with_another_template_drops_the_old_template_files(
     assert (writeup / "raw_draft_paper.tex").read_bytes() == draft
 
 
+def test_template_figure_caption_change_reruns_sections(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    shutil.rmtree(run_dir / "raw_materials" / "figures")
+    info = template_dir / "figures" / "info.json"
+    info.parent.mkdir()
+    info.write_text(json.dumps([{"name": "diagram.png", "caption": "Old"}]))
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    first_run = Counter(fake_agents.counts)
+    info.write_text(json.dumps([{"name": "diagram.png", "caption": "New"}]))
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    assert fake_agents.counts - first_run == Counter(
+        SectionWritingAgent=1, ContentRefinementAgent=1
+    )
+
+
+def test_replaced_dotfile_figure_reruns_sections(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    plot = run_dir / "raw_materials" / "figures" / ".loss.png"
+    plot.write_bytes(b"png")
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    first_run = Counter(fake_agents.counts)
+    plot.write_bytes(b"another png")
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    assert fake_agents.counts - first_run == Counter(
+        SectionWritingAgent=1, ContentRefinementAgent=1
+    )
+
+
+@pytest.mark.parametrize(
+    "edited, reruns",
+    [
+        (
+            "run/raw_materials/figures/info.json",
+            Counter(SectionWritingAgent=1, ContentRefinementAgent=1),
+        ),
+        ("template/conference.sty", Counter(ContentRefinementAgent=1)),
+    ],
+)
+def test_source_edited_while_literature_runs_reruns_its_readers(
+    fake_agents, paper_dirs, monkeypatch, edited, reruns
+):
+    run_dir, template_dir = paper_dirs
+    source = run_dir.parent / edited
+    literature_run = paper_writer.HybridLiteratureAgent.run
+
+    def run_while_the_source_changes(agent, *args, **kwargs):
+        literature_run(agent, *args, **kwargs)
+        source.write_text(source.read_text() + "\n")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            paper_writer.HybridLiteratureAgent, "run", run_while_the_source_changes
+        )
+        assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    first_run = Counter(fake_agents.counts)
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    assert fake_agents.counts - first_run == reruns
+
+
+def test_finder_metadata_reruns_nothing(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    first_run = Counter(fake_agents.counts)
+    for directory in (template_dir, run_dir / "raw_materials" / "figures"):
+        (directory / ".DS_Store").write_bytes(b"finder")
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    assert fake_agents.counts == first_run
+
+
 def test_plotting_shim_keeps_the_old_positional_order(monkeypatch):
     forwarded = {}
     monkeypatch.setattr(
