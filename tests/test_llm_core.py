@@ -14,6 +14,12 @@ from utils.llm._types import ImageRequest, ModelRef, ProviderError, TextRequest
 pytestmark = pytest.mark.usefixtures("hermetic")
 Capability = llm.Capability
 REF = ModelRef("gemini", "m")
+LEGACY_PERMANENT_MARKERS = (
+    "maximum number of tokens allowed",
+    "400 bad request",
+    "code: 400",
+    "400 invalid_argument",
+)
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -234,7 +240,7 @@ def test_transient_errors_back_off_0_5_10_20_then_fail(monkeypatch, capsys, slee
     assert str(failure) == "gemini:m failed after 5 attempts: boom 5"
 
 
-@pytest.mark.parametrize("marker", _core.PERMANENT_MARKERS)
+@pytest.mark.parametrize("marker", LEGACY_PERMANENT_MARKERS)
 def test_permanent_marker_stops_after_one_attempt(monkeypatch, capsys, sleeps, marker):
     error = RuntimeError(f"Upstream said: {marker.upper()}")
     provider = fake_provider(monkeypatch, replies=[error])

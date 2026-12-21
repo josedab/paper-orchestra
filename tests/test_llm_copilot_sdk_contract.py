@@ -73,9 +73,10 @@ def test_the_sdk_factory_builds_an_empty_mode_client_on_a_spawned_runtime(
     monkeypatch, tmp_path, token
 ):
     built = {}
+    signature = inspect.signature(copilot.CopilotClient)
 
     def client(**kwargs):
-        inspect.signature(copilot.CopilotClient).bind(**kwargs)
+        signature.bind(**kwargs)
         built.update(kwargs)
         return "client"
 
