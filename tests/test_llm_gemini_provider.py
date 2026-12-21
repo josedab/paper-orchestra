@@ -247,6 +247,38 @@ def test_missing_text_is_a_retryable_provider_error(provider, response):
     assert excinfo.value.permanent is False
 
 
+@pytest.mark.parametrize("reason", ["MAX_TOKENS", "SAFETY", "RECITATION", "OTHER"])
+def test_a_reply_gemini_stopped_early_is_sent_again(provider, monkeypatch, reason):
+    monkeypatch.setattr(_core, "_instances", {"gemini": provider})
+    replies = iter(
+        [
+            response_with(
+                types.Candidate(
+                    content=types.Content(
+                        role="model", parts=[types.Part(text="The method trains")]
+                    ),
+                    finish_reason=reason,
+                )
+            ),
+            response_with(
+                types.Candidate(
+                    content=types.Content(
+                        role="model",
+                        parts=[types.Part(text="The method trains adapters.")],
+                    ),
+                    finish_reason="STOP",
+                )
+            ),
+        ]
+    )
+    provider._client.models.generate_content = lambda **kwargs: next(replies)
+
+    assert (
+        llm.generate("gemini-3.1-pro-preview", "Summarize.")
+        == "The method trains adapters."
+    )
+
+
 @pytest.mark.parametrize(
     "system, legacy_overrides",
     [
