@@ -38,6 +38,8 @@ SHUTDOWN_TIMEOUT_S = (
 )
 NEUTRAL_SYSTEM_MESSAGE = "Follow the user's instructions."
 PERMANENT_STATUS_CODES = frozenset({400, 401, 402, 403, 404, 413, 422})
+# The runtime leaves out images of any other type and tells the model it did.
+IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 
 SDK_MISSING = (
     "copilot: models need the Copilot SDK. "
@@ -104,6 +106,16 @@ class CopilotProvider:
                 ref,
                 Capability.IMAGE_INPUT,
                 "This Copilot model does not accept images.",
+            )
+        image_types = {
+            part.mime_type for part in request.parts if isinstance(part, Image)
+        }
+        if unsupported := sorted(image_types - IMAGE_TYPES):
+            raise CapabilityError(
+                ref,
+                Capability.IMAGE_INPUT,
+                "Copilot takes PNG, JPEG, WebP and GIF images, "
+                f"not {', '.join(unsupported)}.",
             )
         prompt, attachments = _to_turn(
             _pdf.adapt(ref, request.parts, with_pages=vision)

@@ -198,6 +198,31 @@ def test_a_model_without_vision_rejects_images_before_any_session(
     assert fake.created == []
 
 
+@pytest.mark.parametrize("mime_type", ["image/bmp", "image/tiff", "image/svg+xml"])
+def test_image_types_the_runtime_would_drop_fail_before_any_session(
+    make_provider, mime_type
+):
+    fake = FakeCopilotClient([copilot_model("vision", vision=True)])
+    provider = make_provider(fake)
+
+    expected = f"Copilot takes PNG, JPEG, WebP and GIF images, not {mime_type}."
+    with pytest.raises(CapabilityError, match=re.escape(expected)) as caught:
+        provider.complete("vision", ask("Look.", PNG, Image(b"image", mime_type)))
+
+    assert caught.value.capability is Capability.IMAGE_INPUT
+    assert fake.created == []
+
+
+def test_png_jpeg_webp_and_gif_images_reach_the_session(make_provider):
+    fake = FakeCopilotClient([copilot_model("vision", vision=True)])
+    provider = make_provider(fake)
+    types = ["image/png", "image/jpeg", "image/webp", "image/gif"]
+
+    provider.complete("vision", ask("Look.", *(Image(b"image", t) for t in types)))
+
+    assert [blob["mimeType"] for blob in fake.sends[0]["attachments"]] == types
+
+
 def test_an_unknown_model_lists_the_models_the_account_can_use(make_provider):
     fake = FakeCopilotClient(
         [copilot_model("gpt-5"), copilot_model("claude-sonnet-4.5")]
