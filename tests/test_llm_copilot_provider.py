@@ -899,6 +899,53 @@ def test_building_the_client_counts_against_the_start_deadline_and_runs_off_the_
     assert "copilot-loop" not in fake.factory_threads
 
 
+def test_start_retries_wait_for_the_runtime_build_already_running(
+    monkeypatch, make_provider
+):
+    monkeypatch.setattr(_copilot, "START_TIMEOUT_S", 0.05)
+    fake = FakeCopilot([copilot_model("gpt-5")])
+    fake.factory_delay = 0.5
+    provider = make_provider(fake)
+    monkeypatch.setitem(_core._instances, "copilot", provider)
+    monkeypatch.setattr(_core, "_sleep", lambda delay: None)
+
+    with pytest.raises(llm.CallFailed, match="did not start in time"):
+        llm.generate("copilot:gpt-5", "Hi.")
+
+    assert len(fake.factory_threads) == 1
+    assert eventually(lambda: fake.clients)
+    assert llm.generate("copilot:gpt-5", "Again.") == "ok"
+    assert len(fake.clients) == 1
+
+
+def test_a_runtime_build_still_running_does_not_hold_up_exit():
+    script = (
+        "from llm_fakes import FakeCopilot, copilot_model\n"
+        "from utils.llm import _copilot\n"
+        "from utils.llm._types import TextRequest\n"
+        "_copilot.START_TIMEOUT_S = 0.2\n"
+        "fake = FakeCopilot([copilot_model('gpt-5')])\n"
+        "fake.factory_delay = 10\n"
+        "provider = _copilot.CopilotProvider(client_factory=fake.factory)\n"
+        "try:\n"
+        "    provider.complete('gpt-5', TextRequest(('Hi.',)))\n"
+        "except Exception as error:\n"
+        "    print(error)\n"
+    )
+    started = time.monotonic()
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "tests")])},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.stdout.strip() == "Copilot did not start in time."
+    assert time.monotonic() - started < 5
+
+
 def test_waiting_callers_share_one_start_and_its_failure(monkeypatch, make_provider):
     monkeypatch.setattr(_copilot, "START_TIMEOUT_S", 0.25)
     fake = FakeCopilot([copilot_model("gpt-5")])
