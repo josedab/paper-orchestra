@@ -288,10 +288,21 @@ def _run_refinement(run: _PaperRun):
         work_dir=run.content_refinement_workdir,
     ).run(texfile_path=run.raw_draft_tex_path)
     if not osp.exists(refined_pdf_path):
-        os.remove(run.raw_draft_tex_path)
+        if _draft_does_not_compile(run):
+            os.remove(run.raw_draft_tex_path)
         raise RuntimeError(
             f"Content Refinement Agent failed to produce final PDF at {refined_pdf_path}!"
         )
+
+
+def _draft_does_not_compile(run: _PaperRun):
+    draft_log = osp.join(run.content_refinement_workdir, "initial_draft.log")
+    draft_pdf = osp.join(run.content_refinement_workdir, "initial_draft.pdf")
+    if osp.exists(draft_pdf) or not osp.exists(draft_log):
+        return False
+    with open(draft_log, errors="replace") as f:
+        log = f.read()
+    return "no output PDF file produced" in log or "No pages of output" in log
 
 
 def write_single_paper(

@@ -263,6 +263,7 @@ def fake_agents(monkeypatch):
         raise_on={},
         kill_on={},
         broken_draft_on=None,
+        no_toolchain_on=None,
         plotting_plan=[{"figure_id": "Figure 1", "title": "Accuracy"}],
         SimulatedKill=SimulatedKill,
     )
@@ -386,10 +387,19 @@ def fake_agents(monkeypatch):
             self.work_dir = Path(work_dir)
 
         def run(self, texfile_path):
-            record("ContentRefinementAgent")
+            call_number = record("ContentRefinementAgent")
             draft = Path(texfile_path).read_text()
+            initial_pdf = self.work_dir / "initial_draft.pdf"
+            failure = f" >> Error: Initial PDF '{initial_pdf}' failed to compile. Cannot review."
+            if call_number == agents.no_toolchain_on:
+                return failure
             if "\\undefined" in draft:
-                return " >> Error: Initial PDF 'draft.pdf' failed to compile. Cannot review."
+                (self.work_dir / "initial_draft.log").write_text(
+                    "! Undefined control sequence.\n"
+                    "! Emergency stop.\n"
+                    "!  ==> Fatal error occurred, no output PDF file produced!\n"
+                )
+                return failure
             (self.work_dir / "final_refined_paper.tex").write_text(draft)
             pdf_path = self.work_dir / "final_refined_paper.pdf"
             pdf_path.write_bytes(b"%PDF-1.4")
