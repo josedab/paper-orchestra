@@ -154,7 +154,6 @@ def plot(tmp_path, plan):
     return agent.outcome
 
 
-@pytest.mark.xfail(strict=True, reason="colliding ids both count as produced")
 def test_colliding_figure_ids_publish_one_image(tmp_path, model_steps):
     outcome = plot(
         tmp_path,
@@ -180,7 +179,6 @@ def test_colliding_figure_ids_publish_one_image(tmp_path, model_steps):
     ]
 
 
-@pytest.mark.xfail(strict=True, reason="a missing figure id raises AttributeError")
 def test_a_figure_without_an_id_is_not_produced(tmp_path, model_steps):
     outcome = plot(
         tmp_path,
@@ -193,7 +191,6 @@ def test_a_figure_without_an_id_is_not_produced(tmp_path, model_steps):
     assert outcome.details["figures_produced"] == 1
 
 
-@pytest.mark.xfail(strict=True, reason="a caption failure drops the figure record")
 def test_a_caption_failure_keeps_the_figure_record_and_its_critic_rounds(
     tmp_path, model_steps, monkeypatch
 ):

@@ -180,16 +180,23 @@ def process_single_figure(
             break
 
     caption = ""
+    caption_error = None
     if render.base64_image:
         print(f"[{fig_plan.get('figure_id', 'Unknown')}] Generating caption...")
-        caption = generate_figure_caption(
-            task_name=task_name,
-            raw_content=raw_content,
-            description=visual_intent,
-            figure_desc=current_description,
-            base64_image=render.base64_image,
-            model_name=model_name,
-        )
+        try:
+            caption = generate_figure_caption(
+                task_name=task_name,
+                raw_content=raw_content,
+                description=visual_intent,
+                figure_desc=current_description,
+                base64_image=render.base64_image,
+                model_name=model_name,
+            )
+        except llm.ConfigError:
+            raise
+        except Exception as e:
+            print(f"[ERROR in {fig_plan.get('figure_id', 'Unknown')} Caption]: {e}")
+            caption_error = describe(e)
 
     clean_description = current_description
     if "Detailed Description:" in clean_description:
@@ -210,8 +217,9 @@ def process_single_figure(
         "caption": caption,
         "aspect_ratio": aspect_ratio,
         "critic_history": critic_history,
-        "base64_img": render.base64_image,
+        "base64_img": None if caption_error else render.base64_image,
         "render_error": render.error,
+        "caption_error": caption_error,
     }
 
 
@@ -271,37 +279,50 @@ class PlottingAgent:
                         {"figure_id": plan.get("figure_id"), "reason": describe(e)}
                     )
 
+        unpublished = {}
         if output_filepath:
             output_dir = os.path.dirname(output_filepath)
             os.makedirs(output_dir, exist_ok=True)
             figures_dir = os.path.join(output_dir, "figures")
             os.makedirs(figures_dir, exist_ok=True)
 
-            for res in results:
-                if res.get("base64_img"):
-                    fig_id_clean = res["figure_id"].replace(" ", "_").lower()
-                    img_path = os.path.join(figures_dir, f"{fig_id_clean}.jpg")
-                    try:
-                        with open(img_path, "wb") as fh:
-                            fh.write(base64.b64decode(res["base64_img"]))
-                        print(f"Saved {img_path}")
-                        res["image_path"] = f"figures/{fig_id_clean}.jpg"
-                    except Exception as e:
-                        print(f"Failed to save image {fig_id_clean}: {e}")
-
-                if "base64_img" in res:
-                    del res["base64_img"]
+            published = {}
+            for index, res in enumerate(results):
+                image = res.pop("base64_img", None)
+                if not image:
+                    continue
+                figure_id = res.get("figure_id")
+                if not isinstance(figure_id, str) or not figure_id:
+                    unpublished[index] = "missing figure id"
+                    continue
+                fig_id_clean = figure_id.replace(" ", "_").lower()
+                if fig_id_clean in published:
+                    unpublished[index] = (
+                        f"figure id collides with {published[fig_id_clean]}"
+                    )
+                    continue
+                published[fig_id_clean] = figure_id
+                img_path = os.path.join(figures_dir, f"{fig_id_clean}.jpg")
+                try:
+                    with open(img_path, "wb") as fh:
+                        fh.write(base64.b64decode(image))
+                    print(f"Saved {img_path}")
+                    res["image_path"] = f"figures/{fig_id_clean}.jpg"
+                except Exception as e:
+                    print(f"Failed to save image {fig_id_clean}: {e}")
 
             with open(output_filepath, "w", encoding="utf-8") as f:
                 json.dump(results, f, indent=4)
 
-        for res in results:
+        for index, res in enumerate(results):
             if not res.get("image_path"):
-                error_lines = (res.get("render_error") or "").strip().splitlines()
+                error = res.get("render_error") or res.get("caption_error") or ""
+                error_lines = error.strip().splitlines()
                 not_produced.append(
                     {
                         "figure_id": res.get("figure_id"),
-                        "reason": error_lines[-1] if error_lines else "no image saved",
+                        "reason": unpublished.get(index)
+                        or (error_lines[-1] if error_lines else "no image saved"),
                     }
                 )
         critic_failures = sum(
