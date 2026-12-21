@@ -1,4 +1,6 @@
+import json
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -197,3 +199,47 @@ def test_a_batch_stops_on_a_config_error(failing_model, monkeypatch, tmp_path, b
 
     with pytest.raises(llm.ConfigError, match="GEMINI_API_KEY"):
         BATCHES[batch](papers)
+
+
+SXS_BATCHES = {
+    "sxs_paper": sxs_paper_quality.perform_sxs_paper_quality_batch,
+    "sxs_lit_review": sxs_lit_review_quality.perform_sxs_lit_review_batch,
+}
+
+
+@pytest.mark.xfail(strict=True, reason="one failed pair aborts the batch")
+@pytest.mark.parametrize("batch", SXS_BATCHES)
+def test_a_failed_sxs_pair_leaves_the_rest_of_the_batch(monkeypatch, tmp_path, batch):
+    def generate(model, parts, **kwargs):
+        texts = [
+            part if isinstance(part, str) else part.data.decode() for part in parts
+        ]
+        if any("rejected" in text for text in texts):
+            raise llm.CallFailed(MODEL, 1, True, "400 request too large")
+        return {"winner": "paper_1"}
+
+    monkeypatch.setattr(llm, "generate", generate)
+    monkeypatch.setattr(
+        sxs_lit_review_quality,
+        "load_paper",
+        lambda path, min_size: Path(path).read_text(),
+    )
+    for project in ("ours", "theirs"):
+        for pair in ("good", "rejected"):
+            (tmp_path / project / pair).mkdir(parents=True)
+            (tmp_path / project / pair / "paper.pdf").write_text(f"%PDF {pair}")
+
+    SXS_BATCHES[batch](
+        str(tmp_path / "ours"),
+        str(tmp_path / "theirs"),
+        "paper.pdf",
+        "paper.pdf",
+        "ours",
+        "theirs",
+        output_folder=str(tmp_path / "ratings"),
+    )
+
+    [ratings] = (tmp_path / "ratings").iterdir()
+    results = json.loads(ratings.read_text())
+    assert sorted(results) == ["_summary_stats", "good"]
+    assert results["_summary_stats"]["total_valid_evals"] == 1
