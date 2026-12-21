@@ -131,3 +131,34 @@ def test_an_enrichment_error_keeps_the_retries_of_its_lookup(
     )
 
     assert (details["dropped"]["error"], details["s2_retries"]) == (1, 1)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="an error-shaped discovery reply reads as no candidates"
+)
+def test_a_discovery_reply_without_a_candidates_list_is_a_failed_search_task(
+    paper, tmp_path, monkeypatch, fake_s2
+):
+    calls = []
+
+    def generate(model, parts, **kwargs):
+        if "the paper that introduced LoRA" in parts[0]:
+            calls.append(parts[0])
+            return {"error": "Grounding with Google Search is unavailable."}
+        return {"candidates": [{"title": TITLE, "year": 2021, "reason": "Related."}]}
+
+    monkeypatch.setattr(literature_review_agent.llm, "generate", generate)
+    monkeypatch.setattr(
+        HybridLiteratureAgent,
+        "_synthesize_content",
+        lambda agent, outline, papers, cutoff_date: "\\section{Introduction}",
+    )
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    fake_s2.replies[TITLE] = [fake_s2.answer(data=[fake_s2.record(TITLE)])]
+    agent = literature_agent(paper, tmp_path)
+
+    agent.run(paper.outline, "2024-11")
+
+    assert len(calls) == 3
+    assert agent.outcome.details["search_tasks_failed"] == 1
+    assert agent.outcome.degraded == ("failed search tasks: 1 of 3",)
