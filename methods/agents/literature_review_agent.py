@@ -25,7 +25,7 @@ from pydantic import BaseModel
 from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
-from methods.run_report import StageFailed, StageOutcome, describe
+from methods.run_report import StageFailed, StageOutcome, attach_details, describe
 from utils import llm
 from utils.scholar_utils import S2Miss, SemanticScholarError, s2_title_search
 
@@ -171,42 +171,45 @@ class HybridLiteratureAgent:
             search_tasks, outline, unique_papers_registry, processed_tasks, cutoff_date
         )
 
-        self._safe_print(
-            f"\n✨ Final Count: {len(unique_papers_registry)} unique enriched papers retrieved."
-        )
-        if not unique_papers_registry:
-            raise StageFailed(
-                "no candidate paper was verified, so the paper would have no references",
-                asdict(tally),
+        try:
+            self._safe_print(
+                f"\n✨ Final Count: {len(unique_papers_registry)} unique enriched papers retrieved."
+            )
+            if not unique_papers_registry:
+                raise StageFailed(
+                    "no candidate paper was verified, so the paper would have no references"
+                )
+
+            # --- PHASE 2: ASSET GENERATION ---
+            final_papers_list = list(unique_papers_registry.values())
+            bibtex_str = self._generate_bibtex(final_papers_list)
+            citation_map = self._generate_citation_map(final_papers_list)
+
+            self._safe_print("🔄 Injecting citations back into Outline...")
+            updated_outline = self._inject_citations_into_outline(
+                outline, unique_papers_registry
             )
 
-        # --- PHASE 2: ASSET GENERATION ---
-        final_papers_list = list(unique_papers_registry.values())
-        bibtex_str = self._generate_bibtex(final_papers_list)
-        citation_map = self._generate_citation_map(final_papers_list)
+            # --- PHASE 3: WRITING ---
+            self._safe_print("✍️  Phase 3: Writing Introduction & Related Work...")
+            latex_content = self._synthesize_content(
+                updated_outline, final_papers_list, cutoff_date
+            )
 
-        self._safe_print("🔄 Injecting citations back into Outline...")
-        updated_outline = self._inject_citations_into_outline(
-            outline, unique_papers_registry
-        )
-
-        # --- PHASE 3: WRITING ---
-        self._safe_print("✍️  Phase 3: Writing Introduction & Related Work...")
-        latex_content = self._synthesize_content(
-            updated_outline, final_papers_list, cutoff_date
-        )
-
-        # --- PHASE 4: SAVING ---
-        self._save_outputs(
-            latex_content,
-            bibtex_str,
-            citation_map,
-            updated_outline,
-            outline_output_path,
-        )
-        self._safe_print(
-            f"✅ Done! Literature Review Outputs saved to {self.output_dir}/"
-        )
+            # --- PHASE 4: SAVING ---
+            self._save_outputs(
+                latex_content,
+                bibtex_str,
+                citation_map,
+                updated_outline,
+                outline_output_path,
+            )
+            self._safe_print(
+                f"✅ Done! Literature Review Outputs saved to {self.output_dir}/"
+            )
+        except Exception as error:
+            attach_details(error, asdict(tally))
+            raise
         self.outcome = tally.outcome()
 
     def _execute_tasks_in_parallel(

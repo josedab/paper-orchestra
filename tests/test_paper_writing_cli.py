@@ -245,9 +245,6 @@ def literature_report(run_dir):
     return report["stages"]["literature"]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a later attempt replaces the failed one and its counts"
-)
 def test_a_failed_literature_attempt_keeps_its_retries_in_the_report(
     fake_agents, fake_s2, paper_dirs, monkeypatch
 ):
@@ -270,7 +267,6 @@ def test_a_failed_literature_attempt_keeps_its_retries_in_the_report(
     assert fake_s2.sleeps == [1]
 
 
-@pytest.mark.xfail(strict=True, reason="a failed literature record carries no tally")
 def test_a_terminal_synthesis_failure_reports_the_literature_counts(
     fake_agents, fake_s2, paper_dirs, monkeypatch
 ):

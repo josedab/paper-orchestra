@@ -29,7 +29,7 @@ from methods.agents.literature_review_agent import HybridLiteratureAgent
 from methods.agents.plotting_agent import PlottingAgent
 from methods.agents.section_writing_agent import SectionWritingAgent
 from methods.agents.content_refinement_agent import ContentRefinementAgent
-from methods.run_report import RunReport, StageFailed
+from methods.run_report import RunReport, StageFailed, attached_details
 from methods.stage_journal import Stage, StageJournal
 
 from utils import llm
@@ -171,8 +171,7 @@ def _run_stage(report: RunReport, journal: StageJournal, stage: Stage, body) -> 
     try:
         ran = journal.run(stage, body)
     except Exception as error:
-        details = error.details if isinstance(error, StageFailed) else None
-        report.failed(stage.name, error, details)
+        report.failed(stage.name, error, attached_details(error))
         raise
     report.completed(stage.name, ran, journal.outcome(stage.name))
     return ran

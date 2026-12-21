@@ -32,7 +32,15 @@ class StageOutcome:
 class StageFailed(RuntimeError):
     def __init__(self, message: str, details: dict | None = None):
         super().__init__(message)
-        self.details = details or {}
+        attach_details(self, details or {})
+
+
+def attach_details(error: BaseException, details: dict) -> None:
+    error._run_report_details = details
+
+
+def attached_details(error: BaseException) -> dict | None:
+    return getattr(error, "_run_report_details", None)
 
 
 def describe(error: BaseException) -> str:
@@ -50,21 +58,39 @@ class RunReport:
     def completed(self, name: str, ran: bool, outcome: dict) -> None:
         with self._lock:
             ran_earlier = self._stages.get(name, {}).get("state") == "ran"
-            self._stages[name] = {
-                "state": "ran" if ran or ran_earlier else "reused",
-                "degraded": list(outcome.get("degraded", [])),
-                "details": outcome.get("details", {}),
-            }
+            self._record(
+                name,
+                {
+                    "state": "ran" if ran or ran_earlier else "reused",
+                    "degraded": list(outcome.get("degraded", [])),
+                    "details": outcome.get("details", {}),
+                },
+            )
 
     def failed(
         self, name: str, error: BaseException, details: dict | None = None
     ) -> None:
         with self._lock:
-            self._stages[name] = {
-                "state": "failed",
-                "error": describe(error),
-                "details": details or {},
-            }
+            self._record(
+                name,
+                {
+                    "state": "failed",
+                    "error": describe(error),
+                    "details": details or {},
+                },
+            )
+
+    def _record(self, name: str, record: dict) -> None:
+        previous = self._stages.get(name, {})
+        attempts = previous.get("failed_attempts", [])
+        if previous.get("state") == "failed":
+            attempts = [
+                *attempts,
+                {"error": previous["error"], "details": previous["details"]},
+            ]
+        if attempts:
+            record["failed_attempts"] = attempts
+        self._stages[name] = record
 
     def finish(self, published: bool, tries: int, error: BaseException | None) -> str:
         reasons = [
