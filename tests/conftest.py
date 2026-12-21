@@ -126,7 +126,6 @@ def gemini_wire(hermetic, monkeypatch):
 
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(genai, "Client", client)
-    _patch_if_loaded(monkeypatch, "utils.gemini_utils", _genai_client=None)
     _patch_if_loaded(monkeypatch, "utils.llm._core", _instances={})
     yield recorder
     assert not recorder.unexpected_keys, (
@@ -149,9 +148,6 @@ def openai_wire(hermetic, monkeypatch):
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(openai, "OpenAI", client)
-    _patch_if_loaded(
-        monkeypatch, "utils.openai_utils", OpenAI=client, _openai_client=None
-    )
     _patch_if_loaded(monkeypatch, "utils.llm._core", _instances={})
     return recorder
 

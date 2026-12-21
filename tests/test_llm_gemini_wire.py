@@ -1,4 +1,6 @@
+import ast
 import base64
+import collections
 import json
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from methods.agents import content_refinement_agent
 from methods.agents.literature_review_agent import HybridLiteratureAgent, PaperData
 from methods.agents.outline_agent import OutlineAgent
 from methods.agents.section_writing_agent import SectionWritingAgent
+from test_llm_boundary import ROOT, production_files
 from utils import content_parsing_utils, paper_banana_utils, pdf_utils
 
 pytestmark = pytest.mark.usefixtures("hermetic")
@@ -331,3 +334,118 @@ def test_sxs_lit_review(gemini_wire, golden):
     sxs_lit_review_quality.rate_sxs_lit_review("text one", "text two", model_name=MODEL)
     assert len(gemini_wire.requests) == 1
     golden("gemini/sxs_lit_review", gemini_wire.requests)
+
+
+TEST_FOR_EACH_CALL = {
+    ("methods/agents/outline_agent.py", "OutlineAgent.run"): ("test_outline",),
+    (
+        "methods/agents/literature_review_agent.py",
+        "HybridLiteratureAgent._discover_candidates",
+    ): ("test_literature_discover",),
+    (
+        "methods/agents/literature_review_agent.py",
+        "HybridLiteratureAgent._synthesize_content",
+    ): ("test_literature_synthesize",),
+    (
+        "methods/agents/content_refinement_agent.py",
+        "ContentRefinementAgent._get_formatting_review",
+    ): ("test_refinement_format_review",),
+    (
+        "methods/agents/content_refinement_agent.py",
+        "ContentRefinementAgent.run",
+    ): ("test_refinement_run", "test_refinement_run"),
+    (
+        "utils/paper_banana_utils.py",
+        "retrieve_few_shot_examples",
+    ): ("test_banana_retrieve",),
+    ("utils/paper_banana_utils.py", "generate_figure_caption"): (
+        "test_banana_caption",
+    ),
+    ("utils/paper_banana_utils.py", "predict_figure_content"): (
+        "test_banana_predict",
+    ),
+    ("utils/paper_banana_utils.py", "style_figure_content"): ("test_banana_style",),
+    (
+        "utils/paper_banana_utils.py",
+        "critique_and_revise_figure",
+    ): ("test_banana_critique",),
+    (
+        "utils/paper_banana_utils.py",
+        "generate_figure_visuals",
+    ): ("test_banana_plot_code", "test_banana_diagram"),
+    (
+        "utils/content_parsing_utils.py",
+        "extract_paper_title_from_citation",
+    ): ("test_title_from_citation",),
+    ("autoraters/agent_review.py", "perform_review_agentreview"): (
+        "test_review",
+        "test_review",
+    ),
+    ("autoraters/agent_review.py", "get_meta_review"): ("test_review",),
+    ("autoraters/sxs_paper_quality.py", "rate_sxs_paper_quality"): (
+        "test_sxs_paper",
+    ),
+    (
+        "methods/agents/section_writing_agent.py",
+        "SectionWritingAgent.run",
+    ): ("test_section_writing",),
+    (
+        "utils/pdf_utils.py",
+        "extract_reference_from_pdf_text",
+    ): ("test_reference_extraction",),
+    (
+        "autoraters/citation_f1.py",
+        "ReferenceF1V1Evaluator._get_citation_priorities",
+    ): ("test_citation_priorities",),
+    ("autoraters/lit_review_quality.py", "rate_single_paper"): (
+        "test_lit_review_rating",
+    ),
+    (
+        "autoraters/sxs_lit_review_quality.py",
+        "rate_sxs_lit_review",
+    ): ("test_sxs_lit_review",),
+}
+
+
+def _model_calls(path):
+    calls = collections.Counter()
+
+    def visit(node, scope):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit(child, (*scope, child.name))
+                continue
+            if (
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and isinstance(child.func.value, ast.Name)
+                and child.func.value.id == "llm"
+                and child.func.attr in ("generate", "generate_image")
+            ):
+                calls[".".join(scope)] += 1
+            visit(child, scope)
+
+    visit(ast.parse(path.read_text(encoding="utf-8")), ())
+    return calls
+
+
+def test_every_model_call_site_has_a_recorded_request():
+    calls = collections.Counter(
+        {
+            (path.relative_to(ROOT).as_posix(), scope): count
+            for path in production_files()
+            for scope, count in _model_calls(path).items()
+        }
+    )
+    recorded = collections.Counter(
+        {site: len(tests) for site, tests in TEST_FOR_EACH_CALL.items()}
+    )
+    unrecorded = sorted((calls - recorded).items())
+    stale = sorted((recorded - calls).items())
+    assert calls == recorded, (
+        f"Model calls with no recorded test: {unrecorded}. "
+        f"TEST_FOR_EACH_CALL entries with no model call: {stale}."
+    )
+    named = {test for tests in TEST_FOR_EACH_CALL.values() for test in tests}
+    unknown = named - globals().keys()
+    assert not unknown, f"TEST_FOR_EACH_CALL names unknown tests: {sorted(unknown)}"
