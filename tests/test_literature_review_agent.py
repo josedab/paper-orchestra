@@ -112,7 +112,6 @@ def test_a_candidate_without_a_title_is_dropped_as_an_error(
     assert (details["verified"], details["dropped"]["error"]) == (1, 1)
 
 
-@pytest.mark.xfail(strict=True, reason="StageFailed keeps its details only under a private attribute")
 def test_a_stage_failure_exposes_its_details(paper, tmp_path, monkeypatch, fake_s2):
     fake_s2.replies[TITLE] = [fake_s2.answer(429)] * 4
 

@@ -34,6 +34,10 @@ class StageFailed(RuntimeError):
         super().__init__(message)
         attach_details(self, details or {})
 
+    @property
+    def details(self) -> dict:
+        return attached_details(self) or {}
+
 
 def attach_details(error: BaseException, details: dict) -> None:
     error._run_report_details = details
