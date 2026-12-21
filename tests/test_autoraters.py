@@ -1,0 +1,108 @@
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from autoraters import (
+    citation_f1,
+    lit_review_quality,
+    sxs_lit_review_quality,
+    sxs_paper_quality,
+)
+from utils import llm, pdf_utils
+
+pytestmark = pytest.mark.usefixtures("hermetic")
+MODEL = llm.parse_model("gemini:fake")
+RATERS = {
+    "sxs_paper": lambda pdf: sxs_paper_quality.rate_sxs_paper_quality(pdf, pdf),
+    "lit_review": lambda pdf: lit_review_quality.rate_single_paper(pdf),
+    "sxs_lit_review": lambda pdf: sxs_lit_review_quality.rate_sxs_lit_review("a", "b"),
+}
+
+
+@pytest.fixture
+def failing_model(monkeypatch):
+    model = SimpleNamespace(calls=0, error=None)
+
+    def generate(name, parts, **kwargs):
+        model.calls += 1
+        raise model.error
+
+    monkeypatch.setattr(llm, "generate", generate)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    return model
+
+
+@pytest.fixture
+def pdf(tmp_path):
+    path = tmp_path / "paper.pdf"
+    path.write_bytes(b"%PDF-1.4")
+    return str(path)
+
+
+@pytest.mark.xfail(strict=True, reason="rating loops retry errors no retry can fix")
+@pytest.mark.parametrize("rater", RATERS)
+@pytest.mark.parametrize(
+    "error",
+    [llm.ConfigError("Missing GEMINI_API_KEY."), llm.CallFailed(MODEL, 1, True, "400")],
+    ids=["config_error", "permanent"],
+)
+def test_a_rating_loop_stops_on_an_error_no_retry_can_fix(
+    failing_model, pdf, rater, error
+):
+    failing_model.error = error
+
+    with pytest.raises(type(error)):
+        RATERS[rater](pdf)
+
+    assert failing_model.calls == 1
+
+
+@pytest.mark.parametrize("rater", RATERS)
+def test_a_rating_loop_still_retries_a_transient_failure(failing_model, pdf, rater):
+    failing_model.error = llm.CallFailed(MODEL, 5, False, "503")
+
+    assert not RATERS[rater](pdf)
+
+    assert failing_model.calls == 5
+
+
+@pytest.mark.xfail(strict=True, reason="reference extraction swallows a ConfigError")
+def test_reference_extraction_raises_a_config_error(failing_model, monkeypatch):
+    failing_model.error = llm.ConfigError("Unknown provider 'bogus' in 'bogus:model'.")
+    monkeypatch.setattr(pdf_utils, "load_paper", lambda pdf_path: "paper text")
+
+    with pytest.raises(llm.ConfigError, match="bogus"):
+        pdf_utils.get_paper_references_from_pdf("paper.pdf", "bogus:model")
+
+
+@pytest.mark.xfail(strict=True, reason="citation priorities swallow a ConfigError")
+def test_citation_f1_writes_no_ground_truth_cache_after_a_config_error(
+    failing_model, monkeypatch, tmp_path
+):
+    failing_model.error = llm.ConfigError("Missing GEMINI_API_KEY.")
+    monkeypatch.setattr(
+        citation_f1, "get_paper_references_from_pdf", lambda pdf, model_name: ""
+    )
+    monkeypatch.setattr(citation_f1, "load_paper", lambda pdf, num_pages: "paper text")
+    monkeypatch.setattr(
+        citation_f1.ReferenceF1V1Evaluator,
+        "_clean_text_to_list",
+        lambda evaluator, raw_text: ([], []),
+    )
+    monkeypatch.setattr(
+        citation_f1.ReferenceF1V1Evaluator,
+        "_get_ids_for_ref_list",
+        lambda evaluator, titles, filler: (set(), [], []),
+    )
+    cache = tmp_path / "ground_truth.json"
+
+    with pytest.raises(llm.ConfigError, match="GEMINI_API_KEY"):
+        citation_f1.get_citation_f1_metrics(
+            "original.pdf",
+            "generated.pdf",
+            log_folder=str(tmp_path),
+            gt_cache_path=str(cache),
+        )
+
+    assert not cache.exists()
