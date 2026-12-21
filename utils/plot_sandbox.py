@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+_ORPHAN_GRACE_S = 1
+
 
 @dataclass(frozen=True)
 class RenderResult:
@@ -37,7 +39,7 @@ def render_plot(code: str, timeout: float = 60) -> RenderResult:
             MPLCONFIGDIR=str(mplconfig),
         )
         child = subprocess.Popen(
-            [sys.executable, "-I", __file__, str(math.ceil(timeout) + 1)],
+            [sys.executable, "-I", __file__, str(math.ceil(timeout) + _ORPHAN_GRACE_S)],
             cwd=workdir,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -48,11 +50,11 @@ def render_plot(code: str, timeout: float = 60) -> RenderResult:
         try:
             child.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
             return RenderResult(
                 error=f"Plot code timed out after {timeout:g} s and was stopped."
             )
+        finally:
+            _stop_group(child)
         error = work / "error.txt"
         if child.returncode != 0:
             if error.is_file():
@@ -70,6 +72,14 @@ def render_plot(code: str, timeout: float = 60) -> RenderResult:
         )
 
 
+def _stop_group(child: subprocess.Popen) -> None:
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    child.wait()
+
+
 def _font_cache() -> Path:
     import matplotlib
     from matplotlib.font_manager import FontManager
@@ -80,6 +90,7 @@ def _font_cache() -> Path:
 def _render(orphan_timeout: str) -> None:
     import traceback
 
+    signal.signal(signal.SIGALRM, lambda *_: os.killpg(os.getpgrp(), signal.SIGKILL))
     signal.alarm(int(orphan_timeout))
     work = Path.cwd()
     figure = work / "figure.jpg"

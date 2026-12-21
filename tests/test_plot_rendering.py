@@ -60,16 +60,27 @@ plt.plot([1, 2])
     assert result.base64_image, result.error
 
 
-def test_infinite_loop_is_stopped_at_the_timeout(tmp_path):
-    started = tmp_path / "started"
-    code = f"open({str(started)!r}, 'w').close()\nwhile True:\n    pass"
-    result = render_plot(code, timeout=3)
-    assert started.exists()
+def test_timeout_stops_and_reaps_the_plot_and_its_helpers(monkeypatch, tmp_path):
+    monkeypatch.setattr(plot_sandbox, "_ORPHAN_GRACE_S", 60)
+    pids = tmp_path / "pids"
+    code = f"""import os
+import subprocess
+helper = subprocess.Popen(["sleep", "60"])
+open({str(pids)!r}, "w").write(f"{{os.getpid()}} {{helper.pid}}")
+while True:
+    pass
+"""
+    start = time.monotonic()
+    result = render_plot(code, timeout=5)
+    assert time.monotonic() - start < 20
     assert result.base64_image is None
-    assert "timed out after 3 s" in result.error
+    assert "timed out after 5 s" in result.error
+    runner, helper = map(int, pids.read_text().split())
+    with pytest.raises(ChildProcessError):
+        os.waitpid(runner, os.WNOHANG)
+    assert stopped(helper)
 
 
-@pytest.mark.xfail(strict=True, reason="a failed group kill escapes render_plot")
 def test_timeout_survives_a_failed_group_kill(monkeypatch, tmp_path):
     def group_already_gone(pgid, sig):
         raise PermissionError(1, "Operation not permitted")
@@ -83,7 +94,6 @@ def test_timeout_survives_a_failed_group_kill(monkeypatch, tmp_path):
         os.waitpid(int(runner.read_text()), os.WNOHANG)
 
 
-@pytest.mark.xfail(strict=True, reason="helpers outlive a render that ended")
 @pytest.mark.parametrize("ending", ["plt.plot([1, 2])", "1 / 0", "sys.exit(0)"])
 def test_render_stops_helpers_however_it_ends(tmp_path, ending):
     helper = tmp_path / "helper"
