@@ -6,7 +6,7 @@ import pytest
 import requests
 
 from autoraters import citation_f1
-from utils import scholar_utils
+from utils import llm, pdf_utils, scholar_utils
 from utils.scholar_utils import SemanticScholarError
 
 pytestmark = pytest.mark.usefixtures("hermetic")
@@ -140,3 +140,59 @@ def test_429s_recover_after_the_wait_semantic_scholar_asks_for(
 
     assert metrics["overall_f1"] == 1.0
     assert scholar.sleeps == [3.0, 3.0]
+
+
+@pytest.fixture
+def real_reference_extraction(monkeypatch):
+    def load_paper(pdf_path):
+        if pdf_path == "generated.pdf":
+            raise OSError("cannot read PDF")
+        return "paper text"
+
+    monkeypatch.setattr(
+        citation_f1,
+        "get_paper_references_from_pdf",
+        pdf_utils.get_paper_references_from_pdf,
+    )
+    monkeypatch.setattr(pdf_utils, "load_paper", load_paper)
+    monkeypatch.setattr(
+        pdf_utils,
+        "extract_reference_from_pdf_text",
+        lambda paper_text, model_name: f"[1] {REFERENCE}",
+    )
+
+
+@pytest.mark.xfail(strict=True, reason="an unreadable generated PDF scores F1 0.0")
+def test_an_unreadable_generated_pdf_fails_the_evaluation(
+    scholar, citation_steps, real_reference_extraction, tmp_path
+):
+    with pytest.raises(OSError, match="cannot read PDF"):
+        evaluate(tmp_path)
+
+    assert not (tmp_path / "metrics.json").exists()
+    assert cached_ids(tmp_path) == ["idA"]
+
+
+def test_a_generated_pdf_without_references_scores_zero(
+    scholar, citation_steps, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        citation_f1,
+        "get_paper_references_from_pdf",
+        lambda pdf, model_name: "" if pdf == "generated.pdf" else f"[1] {REFERENCE}",
+    )
+
+    metrics = evaluate(tmp_path)
+
+    assert metrics["counts"]["generated_ids_all"] == 0
+    assert metrics["overall_f1"] == 0.0
+
+
+@pytest.mark.xfail(
+    strict=True, reason="reference extraction returns None for a PDF without references"
+)
+def test_a_readable_pdf_without_references_gives_an_empty_bibliography(monkeypatch):
+    monkeypatch.setattr(pdf_utils, "load_paper", lambda pdf_path: "paper text")
+    monkeypatch.setattr(llm, "generate", lambda model, parts, **kwargs: " \n")
+
+    assert pdf_utils.get_paper_references_from_pdf("paper.pdf") == ""
