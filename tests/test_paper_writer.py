@@ -623,6 +623,58 @@ def test_a_failed_literature_stage_is_not_journaled_or_retried(
     }
 
 
+@pytest.mark.xfail(strict=True, reason="the driver retries a permanent model failure")
+@pytest.mark.parametrize(
+    "agent, stage, use_plotting",
+    [
+        ("OutlineAgent", "outline", False),
+        ("HybridLiteratureAgent", "literature", False),
+        ("SectionWritingAgent", "sections", False),
+        ("PlottingAgent", "plotting", True),
+    ],
+)
+def test_a_permanent_model_failure_stops_the_run_after_one_try(
+    fake_agents, paper_dirs, monkeypatch, agent, stage, use_plotting
+):
+    run_dir, template_dir = paper_dirs
+    calls = []
+
+    def rejected(*args, **kwargs):
+        calls.append(stage)
+        raise llm.CallFailed(llm.parse_model("gemini:fake"), 1, True, "400")
+
+    monkeypatch.setattr(getattr(paper_writer, agent), "run", rejected)
+    if use_plotting:
+        fake_agents.raise_on["HybridLiteratureAgent"] = 1
+
+    assert not paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=use_plotting
+    )
+
+    assert calls == [stage]
+    report = run_report(run_dir)
+    assert (report["status"], report["tries"]) == ("failed", 1)
+    assert report["stages"][stage]["state"] == "failed"
+
+
+def test_a_transient_model_failure_is_still_retried(
+    fake_agents, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append("sections")
+        raise llm.CallFailed(llm.parse_model("gemini:fake"), 5, False, "503")
+
+    monkeypatch.setattr(paper_writer.SectionWritingAgent, "run", unavailable)
+
+    assert not paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert len(calls) == 3
+    assert run_report(run_dir)["tries"] == 3
+
+
 def test_plotting_shim_keeps_the_old_positional_order(monkeypatch):
     forwarded = {}
     monkeypatch.setattr(
