@@ -955,3 +955,30 @@ def test_a_rule_beside_a_number_format_is_still_layout(name):
     ruled = siunitx_table(name, "l|S[table-format=1.3]|r")
 
     assert check(original, ruled, stage="format") == ()
+
+
+BOOKTABS = (
+    "\\begin{table}[t]\n\\begin{tabular}{lrr}\n\\toprule\n"
+    "Model & Base & Ours \\\\\n\\cmidrule(lr){2-3}\n"
+    "A & 2 & 5 \\\\\n\\midrule\nB & 7 & 9 \\\\\n\\bottomrule\n"
+    "\\end{tabular}\n\\caption{Score change.}\n\\end{table}"
+)
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("\\toprule", "\\toprule[1pt]"),
+        ("\\midrule", "\\midrule[.6pt]"),
+        ("\\bottomrule", "\\bottomrule[1pt]"),
+        ("\\cmidrule(lr)", "\\cmidrule[.4pt](lr)"),
+        ("A & 2 & 5 \\\\\n", "A & 2 & 5 \\\\\n\\addlinespace[2pt]\n"),
+        ("A & 2 & 5 \\\\\n", "A & 2 & 5 \\\\\n\\addlinespace\n"),
+    ],
+    ids=["top", "mid", "bottom", "cmid", "space_width", "space"],
+)
+def test_a_booktabs_rule_width_or_row_space_is_layout(name, old, new):
+    original = with_layout(name, BOOKTABS)
+
+    assert check(original, original.replace(old, new), stage="format") == ()
