@@ -8,7 +8,7 @@ from methods.agents.literature_review_agent import HybridLiteratureAgent
 from methods.run_report import StageFailed
 from utils import llm
 
-pytestmark = pytest.mark.usefixtures("hermetic")
+pytestmark = pytest.mark.usefixtures("hermetic", "fake_tex")
 TITLE = "LoRA: Low-Rank Adaptation of Large Language Models"
 
 
@@ -56,7 +56,7 @@ def test_failed_search_tasks_are_counted_and_permanent_ones_are_not_retried(
     monkeypatch.setattr(
         HybridLiteratureAgent,
         "_synthesize_content",
-        lambda agent, outline, papers, cutoff_date: "\\section{Introduction}",
+        lambda agent, outline, papers, cutoff_date: agent.context_files["template.tex"],
     )
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
     fake_s2.replies[TITLE] = [fake_s2.answer(data=[fake_s2.record(TITLE)])]
@@ -86,7 +86,7 @@ def run_with_candidates(paper, tmp_path, monkeypatch, candidates):
     monkeypatch.setattr(
         HybridLiteratureAgent,
         "_synthesize_content",
-        lambda agent, outline, papers, cutoff_date: "\\section{Introduction}",
+        lambda agent, outline, papers, cutoff_date: agent.context_files["template.tex"],
     )
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
     agent = literature_agent(paper, tmp_path)
@@ -165,7 +165,7 @@ def test_a_discovery_reply_without_a_candidates_list_is_a_failed_search_task(
     monkeypatch.setattr(
         HybridLiteratureAgent,
         "_synthesize_content",
-        lambda agent, outline, papers, cutoff_date: "\\section{Introduction}",
+        lambda agent, outline, papers, cutoff_date: agent.context_files["template.tex"],
     )
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
     fake_s2.replies[TITLE] = [fake_s2.answer(data=[fake_s2.record(TITLE)])]

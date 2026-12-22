@@ -462,7 +462,10 @@ def fake_agents(monkeypatch):
 def paper_dirs(tmp_path):
     template_dir = tmp_path / "template"
     template_dir.mkdir()
-    (template_dir / "template.tex").write_text("\\documentclass{article}\n")
+    (template_dir / "template.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}\n\\section{Introduction}\n"
+        "Introduction here.\n\\end{document}\n"
+    )
     (template_dir / "guidelines.md").write_text("Eight pages.\n")
     (template_dir / "references.bib").write_text("@article{template2024}\n")
     (template_dir / "conference.sty").write_text("% style\n")

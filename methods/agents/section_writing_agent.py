@@ -31,9 +31,12 @@ Output:
 
 import json
 import os
+from pathlib import Path
 from typing import List, Dict
 
 from methods.prompts.section_writing_agent import section_writing_agent_prompt
+from methods.rewrite_gate import Rejected, gate_rewrite, writer_workspace
+from methods.run_report import StageFailed
 from utils import llm
 
 import json
@@ -198,16 +201,35 @@ Here are the input materials for the paper.
 """
 
         print(" > Generating paper content with Multimodal Images...")
-        cleaned_latex = llm.generate(
+        parts = [user_prompt, *map(llm.Image.from_path, image_paths)]
+        draft = self._write(parts)
+        with writer_workspace(Path(self.template_path).parent) as workspace:
+            checked = gate_rewrite(
+                draft,
+                stage="sections",
+                original=template_content,
+                citation_keys=frozenset(citation_map),
+                cwd=workspace,
+                stem=Path(output_path).stem,
+                repair=lambda note: self._write(parts, note),
+            )
+        if isinstance(checked, Rejected):
+            raise StageFailed(
+                f"the section draft failed {checked.outcome}",
+                {"rewrite": checked.details()},
+            )
+
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(checked.tex)
+
+        print(f" > Paper saved to {output_path}")
+        return checked.tex
+
+    def _write(self, parts: list, repair_note: str | None = None) -> str:
+        return llm.generate(
             self.model_name,
-            [user_prompt, *map(llm.Image.from_path, image_paths)],
+            [*parts, *([repair_note] if repair_note else [])],
             system=self.system_prompt,
             temperature=0.7,
             parse=llm.parse_latex,
         )
-
-        with open(output_path, "w", encoding="utf-8") as f:
-            f.write(cleaned_latex)
-
-        print(f" > Paper saved to {output_path}")
-        return cleaned_latex

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from autoraters import sxs_lit_review_quality
@@ -18,7 +20,8 @@ PAPER_TEXT = (
 )
 
 
-def test_section_writing(openai_wire, golden, paper, tmp_path):
+def test_section_writing(openai_wire, golden, paper, tmp_path, fake_tex):
+    openai_wire.reply_text = f"```latex\n{Path(paper.template).read_text()}```"
     SectionWritingAgent(
         outline_path=paper.outline,
         template_path=paper.template,

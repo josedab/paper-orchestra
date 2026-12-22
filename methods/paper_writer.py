@@ -96,7 +96,7 @@ def _stages(run: _PaperRun):
         ),
         Stage(
             name="literature",
-            version="2",
+            version="3",
             inputs=context,
             settings=writer_settings,
             outputs=(
@@ -128,7 +128,7 @@ def _stages(run: _PaperRun):
         ),
         Stage(
             name="sections",
-            version="1",
+            version="2",
             inputs={
                 "idea": run.idea_file_path,
                 "experimental_log": run.experimental_log_file_path,
@@ -144,7 +144,7 @@ def _stages(run: _PaperRun):
         ),
         Stage(
             name="refinement",
-            version="1",
+            version="2",
             inputs={
                 "latex_writeup": run.latex_writeup_dir,
                 "experimental_log": run.experimental_log_file_path,
@@ -341,10 +341,6 @@ def _run_refinement(run: _PaperRun):
     shutil.copytree(
         run.latex_writeup_dir, run.content_refinement_workdir, dirs_exist_ok=True
     )
-    for name in ("initial_draft.log", "initial_draft.pdf"):
-        path = osp.join(run.content_refinement_workdir, name)
-        if osp.exists(path):
-            os.remove(path)
 
     agent = ContentRefinementAgent(
         experimental_log_path=run.experimental_log_file_path,
@@ -356,22 +352,10 @@ def _run_refinement(run: _PaperRun):
     )
     refined_pdf_path = agent.run(texfile_path=run.raw_draft_tex_path)
     if not osp.exists(refined_pdf_path):
-        if _draft_does_not_compile(run):
-            os.remove(run.raw_draft_tex_path)
         raise RuntimeError(
             f"Content Refinement Agent failed to produce final PDF at {refined_pdf_path}!"
         )
     return agent.outcome.to_json()
-
-
-def _draft_does_not_compile(run: _PaperRun):
-    draft_log = osp.join(run.content_refinement_workdir, "initial_draft.log")
-    draft_pdf = osp.join(run.content_refinement_workdir, "initial_draft.pdf")
-    if osp.exists(draft_pdf) or not osp.exists(draft_log):
-        return False
-    with open(draft_log, errors="replace") as f:
-        log = f.read()
-    return "no output PDF file produced" in log or "No pages of output" in log
 
 
 def write_single_paper(

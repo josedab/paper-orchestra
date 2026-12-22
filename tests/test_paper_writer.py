@@ -32,17 +32,11 @@ def test_clean_run_publishes_the_final_paper(fake_agents, paper_dirs, use_plotti
 
 
 @pytest.mark.parametrize("use_plotting", [False, True])
-@pytest.mark.parametrize(
-    "failure, section_calls", [("exception", 1), ("broken_draft", 2)]
-)
-def test_refinement_failure_retries_from_the_stage_at_fault(
-    fake_agents, paper_dirs, use_plotting, failure, section_calls
+def test_refinement_failure_retries_only_refinement(
+    fake_agents, paper_dirs, use_plotting
 ):
     run_dir, template_dir = paper_dirs
-    if failure == "exception":
-        fake_agents.raise_on["ContentRefinementAgent"] = 1
-    else:
-        fake_agents.broken_draft_on = 1
+    fake_agents.raise_on["ContentRefinementAgent"] = 1
 
     assert paper_writer.write_single_paper(
         str(run_dir), str(template_dir), use_plotting=use_plotting
@@ -52,28 +46,13 @@ def test_refinement_failure_retries_from_the_stage_at_fault(
         OutlineAgent=1,
         HybridLiteratureAgent=1,
         PlottingAgent=int(use_plotting),
-        SectionWritingAgent=section_calls,
+        SectionWritingAgent=1,
         ContentRefinementAgent=2,
     )
 
 
 def test_refinement_without_a_toolchain_keeps_the_draft(fake_agents, paper_dirs):
     run_dir, template_dir = paper_dirs
-    fake_agents.no_toolchain_on = 1
-
-    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
-
-    assert fake_agents.counts["SectionWritingAgent"] == 1
-    assert fake_agents.counts["ContentRefinementAgent"] == 2
-
-
-def test_compile_log_shipped_by_the_template_never_deletes_the_draft(
-    fake_agents, paper_dirs
-):
-    run_dir, template_dir = paper_dirs
-    (template_dir / "initial_draft.log").write_text(
-        "!  ==> Fatal error occurred, no output PDF file produced!\n"
-    )
     fake_agents.no_toolchain_on = 1
 
     assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
