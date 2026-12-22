@@ -57,31 +57,41 @@ def _holds_control(value) -> bool:
     return False
 
 
+_INVALID = object()
+_REJECTED = object()
+
+
 def _decode(text: str):
     try:
         value = json.loads(_keep_latex(text), strict=False)
     except json.JSONDecodeError:
-        return None
-    return None if _holds_control(value) else value
+        return _INVALID
+    return _REJECTED if _holds_control(value) else value
+
+
+def _json_reply(response: str):
+    if not response or not isinstance(response, str):
+        raise ValueError("The reply holds no JSON.")
+    candidates = re.findall(r"```json(.*?)```", response, re.DOTALL) or re.findall(
+        r"(\{.*\}|\[.*\])", response, re.DOTALL
+    )
+    start, end = response.find("{"), response.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(response[start : end + 1])
+    for candidate in [response, *candidates]:
+        value = _decode(candidate.strip())
+        if value is _REJECTED:
+            raise ValueError("The reply's JSON holds a control character.")
+        if value is not _INVALID:
+            return value
+    raise ValueError("The reply holds no JSON.")
 
 
 def parse_json(response: str):
-    if not response or not isinstance(response, str):
+    try:
+        return _json_reply(response)
+    except ValueError:
         return None
-
-    matches = re.findall(r"```json(.*?)```", response, re.DOTALL) or re.findall(
-        r"(\{.*\}|\[.*\])", response, re.DOTALL
-    )
-    for json_string in matches:
-        value = _decode(json_string.strip())
-        if value is not None:
-            return value
-
-    start_idx = response.find("{")
-    end_idx = response.rfind("}")
-    if start_idx != -1 and end_idx > start_idx:
-        return _decode(response[start_idx : end_idx + 1])
-    return None
 
 
 _FENCE = re.compile(r"(`{3,})[ \t]*([^`\s]*)[ \t]*")
@@ -117,7 +127,7 @@ def parse_json_and_latex(response_text: str) -> str | None:
     logs = [body for label, body in _fenced_blocks(response_text) if label == "json"]
     if logs:
         worklog = _decode(logs[0])
-        if worklog is None:
+        if worklog is _INVALID or worklog is _REJECTED:
             print(" >> Error: Failed to parse JSON worklog from response.")
             worklog = {"error": "Invalid JSON format returned"}
 

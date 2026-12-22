@@ -5,7 +5,7 @@ import time
 from typing import Callable, Iterable, Sequence, TypeVar, overload
 
 import dotenv
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from utils.llm._types import (
     CallFailed,
@@ -19,7 +19,7 @@ from utils.llm._types import (
     ProviderError,
     TextRequest,
 )
-from utils.llm.parsing import parse_json
+from utils.llm.parsing import _json_reply
 
 dotenv.load_dotenv(os.path.join(os.path.dirname(__file__), "../../.env"))
 
@@ -285,8 +285,8 @@ def generate(
 
 def _validate(schema: type[M], text: str) -> M:
     try:
-        return schema.model_validate(parse_json(text))
-    except ValidationError as error:
+        return schema.model_validate(_json_reply(text))
+    except ValueError as error:
         raise ProviderError(
             f"The reply is not a valid {schema.__name__}. {error}\n"
             f"Here is the raw response:\n{text}",
