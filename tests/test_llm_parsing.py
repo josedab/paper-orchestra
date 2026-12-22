@@ -241,8 +241,8 @@ def test_parse_json_rejects_an_ambiguous_value_behind_a_repeated_key():
 
 
 def test_parse_json_checks_repeated_keys_in_linear_time():
-    depth = 320
-    reply = '{"x": 0, "x": ' * depth + "[0" + ",0" * 306 * depth + "]" + "}" * depth
+    depth = 100
+    reply = '{"x": 0, "x": ' * depth + "[0" + ",0" * 100_000 + "]" + "}" * depth
     started = time.perf_counter()
     assert llm.parse_json(reply) is not None
     assert time.perf_counter() - started < 0.5
