@@ -1,3 +1,4 @@
+import json
 import os
 import pickle
 import re
@@ -6,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel, RootModel
 
 from utils import llm
 from utils.llm import _core
@@ -291,6 +293,112 @@ def test_unparseable_reply_is_resent_even_when_it_contains_a_permanent_marker(
         "400 Bad Request, and no JSON"
     ) in capsys.readouterr().out
     assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I'm sorry, but I can't help with that request.",
+        "```latex\n\\section{Intro}\nThe method keeps",
+        "```latex\n```",
+    ],
+    ids=["refusal", "unclosed_fence", "empty_fence"],
+)
+def test_a_latex_reply_without_a_closed_fence_is_sent_again(monkeypatch, reply):
+    provider = fake_provider(
+        monkeypatch, replies=[reply, "```latex\n\\section{Intro}\n```"]
+    )
+    assert (
+        llm.generate("gemini:m", "Write the introduction.", parse=llm.parse_latex)
+        == "\\section{Intro}"
+    )
+    assert len(provider.requests) == 2
+
+
+class Paper(BaseModel):
+    title: str
+    year: int
+
+
+def test_a_reply_that_does_not_match_the_model_is_sent_again(monkeypatch):
+    provider = fake_provider(
+        monkeypatch,
+        replies=['{"name": "LoRA"}', '```json\n{"title": "LoRA", "year": "2021"}\n```'],
+    )
+    assert llm.generate("gemini:m", "Find it.", parse=Paper) == Paper(
+        title="LoRA", year=2021
+    )
+    assert len(provider.requests) == 2
+
+
+def test_a_typed_parse_skips_a_citation_marker_before_the_object(monkeypatch):
+    provider = fake_provider(
+        monkeypatch, replies=['See [1].\n{"title": "LoRA", "year": 2021}']
+    )
+    assert llm.generate("gemini:m", "Find it.", parse=Paper) == Paper(
+        title="LoRA", year=2021
+    )
+    assert len(provider.requests) == 1
+
+
+def test_a_typed_parse_picks_the_candidate_its_schema_accepts(monkeypatch):
+    provider = fake_provider(monkeypatch, replies=['See [1].\n{"title": "LoRA"}'])
+    assert llm.generate("gemini:m", "Find it.", parse=RootModel[dict]).root == {
+        "title": "LoRA"
+    }
+    assert len(provider.requests) == 1
+
+
+def test_a_typed_parse_rejects_a_reply_with_a_corrupt_candidate(monkeypatch):
+    fake_provider(monkeypatch, replies=['{} {"s": "\\u0007"}'] * 5)
+    with pytest.raises(llm.CallFailed):
+        llm.generate("gemini:m", "Find it.", parse=RootModel[dict])
+
+
+def test_a_typed_parse_tries_objects_before_citation_markers(monkeypatch):
+    fake_provider(monkeypatch, replies=['See [1]. {"Overall": 7}'])
+    parsed = llm.generate("gemini:m", "Review it.", parse=RootModel[dict | list])
+    assert parsed.root == {"Overall": 7}
+
+
+def test_display_math_from_json_dumps_is_read_on_the_first_send(monkeypatch):
+    equation = {"eq": "$$\nu_i = v_i$$"}
+    provider = fake_provider(monkeypatch, replies=[json.dumps(equation)])
+    assert llm.generate("gemini:m", "Solve it.", parse=llm.parse_json) == equation
+    assert len(provider.requests) == 1
+
+
+def test_a_typed_parse_tells_a_reply_without_json_from_json_null(monkeypatch):
+    provider = fake_provider(monkeypatch, replies=["I can't help with that.", "null"])
+    assert (
+        llm.generate("gemini:m", "Find it.", parse=RootModel[dict | None]).root is None
+    )
+    assert len(provider.requests) == 2
+
+
+def test_a_typed_parse_reads_a_bare_json_value(monkeypatch):
+    provider = fake_provider(monkeypatch, replies=["42"])
+    assert llm.generate("gemini:m", "Count them.", parse=RootModel[int]).root == 42
+    assert len(provider.requests) == 1
+
+
+def test_a_schema_goes_only_to_a_provider_that_can_constrain_the_reply(monkeypatch):
+    reply = '{"title": "LoRA", "year": 2021}'
+    gemini = fake_provider(
+        monkeypatch,
+        name="gemini",
+        ceiling={Capability.RESPONSE_SCHEMA, Capability.GROUNDED_SEARCH},
+        replies=[reply, reply],
+    )
+    copilot = fake_provider(monkeypatch, name="copilot", replies=[reply])
+    llm.generate("gemini:m", "Find it.", parse=Paper)
+    llm.generate("gemini:m", "Find it.", grounded_search=True, parse=Paper)
+    llm.generate("copilot:m", "Find it.", parse=Paper)
+    assert [request.response_schema for _, request in gemini.requests] == [
+        Paper,
+        None,
+    ]
+    assert [request.response_schema for _, request in copilot.requests] == [None]
 
 
 def test_retry_after_raises_the_delay_floor(monkeypatch, sleeps):

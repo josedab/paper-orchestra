@@ -41,6 +41,15 @@ class GeminiProvider:
             contents=_contents(request.parts),
             config=types.GenerateContentConfig(**_config(request)),
         )
+        candidates = getattr(response, "candidates", None)
+        reason = candidates[0].finish_reason if candidates else None
+        reason = getattr(reason, "value", reason)
+        if reason not in (None, "STOP", "FINISH_REASON_UNSPECIFIED"):
+            raise ProviderError(
+                "Gemini stopped before the reply was complete "
+                f"(finish reason {reason}).",
+                permanent=False,
+            )
         text = getattr(response, "text", None)
         if text is None:
             raise ProviderError(
@@ -98,4 +107,7 @@ def _config(request: TextRequest) -> dict:
         config["temperature"] = request.temperature
     if request.grounded_search:
         config["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+    if request.response_schema is not None:
+        config["response_mime_type"] = "application/json"
+        config["response_json_schema"] = request.response_schema.model_json_schema()
     return config

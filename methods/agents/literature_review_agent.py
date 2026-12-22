@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import List, Optional, Dict
 from pydantic import BaseModel
 
+from methods.outline import collect_search_tasks
 from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
@@ -170,7 +171,7 @@ class HybridLiteratureAgent:
         # --- PHASE 1: DISCOVERY & RETRIEVAL ---
         self._safe_print(f"📚 Phase 1: Analyzing Plan & Executing Search Tasks...")
 
-        search_tasks = self._collect_search_tasks(outline)
+        search_tasks = collect_search_tasks(outline)
         self._safe_print(
             f"    -> Identified {len(search_tasks)} distinct search tasks."
         )
@@ -296,63 +297,6 @@ class HybridLiteratureAgent:
                 )
             )
         return tally
-
-    def _collect_search_tasks(self, outline: Dict) -> List[Dict]:
-        tasks = []
-        plan = outline.get("intro_related_work_plan", {})
-
-        # 1. Introduction Macro-Tasks
-        intro_strat = plan.get("introduction_strategy", {})
-        for direction in intro_strat.get("search_directions", []):
-            tasks.append(
-                {
-                    "section": "Introduction",
-                    "focus": direction,
-                    "context": f"Hook: {intro_strat.get('hook_hypothesis', '')}. Gap: {intro_strat.get('problem_gap_hypothesis', '')}",
-                    "search_type": "exploration",
-                }
-            )
-
-        # 2. Related Work Micro-Tasks
-        rw_strat = plan.get("related_work_strategy", {})
-        for sub in rw_strat.get("subsections", []):
-            queries = sub.get("limitation_search_queries", [])
-            if not queries:
-                queries = [
-                    f"{sub.get('subsection_title', '')} {sub.get('methodology_cluster', '')}"
-                ]
-
-            for q in queries:
-                tasks.append(
-                    {
-                        "section": f"Related Work: {sub.get('subsection_title', 'General')}",
-                        "focus": q,
-                        "context": f"Mission: {sub.get('sota_investigation_mission', '')}. Hypothesis: {sub.get('limitation_hypothesis', '')}",
-                        "search_type": "exploration",
-                    }
-                )
-
-        # 3. Targeted Tasks (Must-Haves from Section Plan)
-        blueprint = outline.get("section_plan", [])
-        for section in blueprint:
-            section_title = section.get("section_title", "Unknown Section")
-            for subsection in section.get("subsections", []):
-                sub_title = subsection.get("subsection_title", "General")
-                bullets = subsection.get("content_bullets", [])
-                context_str = " ".join(bullets)
-
-                hints = subsection.get("citation_hints", [])
-                for hint in hints:
-                    tasks.append(
-                        {
-                            "section": f"{section_title} - {sub_title}",
-                            "focus": hint,
-                            "context": f"Must-have citation for section covering: {context_str}",
-                            "search_type": "targeted",
-                        }
-                    )
-
-        return tasks
 
     def _inject_citations_into_outline(
         self, outline: Dict, registry: Dict[str, PaperData]
@@ -564,14 +508,9 @@ class HybridLiteratureAgent:
             [prompt],
             grounded_search=True,
             temperature=0.1 if task.get("search_type") == "targeted" else 0.4,
-            parse=llm.parse_json,
+            parse=DiscoveryResult,
         )
-        candidates = found.get("candidates") if isinstance(found, dict) else None
-        if not isinstance(candidates, list):
-            raise ValueError(
-                f"the discovery reply has no candidates list: {found!r:.200}"
-            )
-        return candidates
+        return [candidate.model_dump() for candidate in found.candidates]
 
     def _synthesize_content(
         self,

@@ -24,7 +24,8 @@ class FakeOpenAI:
     def create(self, **kwargs):
         self.calls.append(kwargs)
         message = SimpleNamespace(content=self.content)
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        choice = SimpleNamespace(message=message, finish_reason="stop")
+        return SimpleNamespace(choices=[choice])
 
 
 class UnexpectedClient:
@@ -126,6 +127,24 @@ def test_empty_content_is_a_retryable_provider_error(provider):
         provider.complete("gpt-4o", TextRequest(("hi",)))
     assert str(excinfo.value) == "Empty response from OpenAI."
     assert excinfo.value.permanent is False
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter"])
+def test_a_reply_openai_stopped_early_is_sent_again(provider, monkeypatch, reason):
+    monkeypatch.setitem(_core._instances, "openai", provider)
+    replies = iter(
+        [("The method trains", reason), ("The method trains adapters.", "stop")]
+    )
+
+    def create(**kwargs):
+        content, finish_reason = next(replies)
+        message = SimpleNamespace(content=content)
+        choice = SimpleNamespace(message=message, finish_reason=finish_reason)
+        return SimpleNamespace(choices=[choice])
+
+    provider._client.chat.completions.create = create
+
+    assert llm.generate("gpt-4o", "Summarize.") == "The method trains adapters."
 
 
 def test_pdfs_go_as_their_text_and_page_images(provider, monkeypatch):

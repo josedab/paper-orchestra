@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+from pydantic import BaseModel
 
 genai = pytest.importorskip("google.genai")
 from google.genai import types
@@ -95,10 +96,8 @@ def test_missing_credentials_is_a_config_error(monkeypatch):
 
 def test_require_reads_the_gemini_ceiling_without_credentials(monkeypatch):
     monkeypatch.setattr(genai, "Client", UnexpectedClient)
+    assert _core.PROVIDERS["gemini"].ceiling == set(llm.Capability)
     llm.require("gemini-3-pro-image-preview", *_core.PROVIDERS["gemini"].ceiling)
-    with pytest.raises(llm.CapabilityError) as excinfo:
-        llm.require("gemini-3.1-pro-preview", llm.Capability.RESPONSE_SCHEMA)
-    assert excinfo.value.capability == llm.Capability.RESPONSE_SCHEMA
 
 
 @pytest.mark.parametrize(
@@ -208,6 +207,16 @@ def test_config_holds_only_the_fields_the_request_sets():
     assert _config(TextRequest(("x",))) == {}
 
 
+def test_config_constrains_the_reply_to_the_response_schema():
+    class Paper(BaseModel):
+        title: str
+
+    assert _config(TextRequest(("x",), response_schema=Paper)) == {
+        "response_mime_type": "application/json",
+        "response_json_schema": Paper.model_json_schema(),
+    }
+
+
 def test_generate_sends_the_legacy_request_through_the_core(provider, monkeypatch):
     monkeypatch.setattr(_core, "_instances", {"gemini": provider})
     provider._client.response = response_with(
@@ -245,6 +254,38 @@ def test_missing_text_is_a_retryable_provider_error(provider, response):
         provider.complete("gemini-3.1-pro-preview", TextRequest(("x",)))
     assert str(excinfo.value) == "Incomplete response from Gemini API or empty text"
     assert excinfo.value.permanent is False
+
+
+@pytest.mark.parametrize("reason", ["MAX_TOKENS", "SAFETY", "RECITATION", "OTHER"])
+def test_a_reply_gemini_stopped_early_is_sent_again(provider, monkeypatch, reason):
+    monkeypatch.setattr(_core, "_instances", {"gemini": provider})
+    replies = iter(
+        [
+            response_with(
+                types.Candidate(
+                    content=types.Content(
+                        role="model", parts=[types.Part(text="The method trains")]
+                    ),
+                    finish_reason=reason,
+                )
+            ),
+            response_with(
+                types.Candidate(
+                    content=types.Content(
+                        role="model",
+                        parts=[types.Part(text="The method trains adapters.")],
+                    ),
+                    finish_reason="STOP",
+                )
+            ),
+        ]
+    )
+    provider._client.models.generate_content = lambda **kwargs: next(replies)
+
+    assert (
+        llm.generate("gemini-3.1-pro-preview", "Summarize.")
+        == "The method trains adapters."
+    )
 
 
 @pytest.mark.parametrize(

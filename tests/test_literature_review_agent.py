@@ -1,5 +1,7 @@
+import json
 import time
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -7,6 +9,7 @@ from methods.agents import literature_review_agent
 from methods.agents.literature_review_agent import HybridLiteratureAgent
 from methods.run_report import StageFailed
 from utils import llm
+from utils.llm import _core
 
 pytestmark = pytest.mark.usefixtures("hermetic", "fake_tex")
 TITLE = "LoRA: Low-Rank Adaptation of Large Language Models"
@@ -83,7 +86,7 @@ def test_failed_search_tasks_are_counted_and_permanent_ones_are_not_retried(
 def run_with_candidates(paper, tmp_path, monkeypatch, candidates):
     task = {"section": "Introduction", "focus": "adapters", "context": ""}
     monkeypatch.setattr(
-        HybridLiteratureAgent, "_collect_search_tasks", lambda agent, outline: [task]
+        literature_review_agent, "collect_search_tasks", lambda outline: [task]
     )
     monkeypatch.setattr(
         HybridLiteratureAgent,
@@ -162,11 +165,16 @@ def test_a_discovery_reply_without_a_candidates_list_is_a_failed_search_task(
 ):
     calls = []
 
-    def generate(model, parts, **kwargs):
+    def generate(model, parts, parse, **kwargs):
         if "the paper that introduced LoRA" in parts[0]:
             calls.append(parts[0])
-            return {"error": "Grounding with Google Search is unavailable."}
-        return {"candidates": [{"title": TITLE, "year": 2021, "reason": "Related."}]}
+            return parse.model_validate(
+                {"error": "Grounding with Google Search is unavailable."}
+            )
+        candidate = {"title": TITLE, "year": 2021, "reason": "Related."}
+        return parse.model_validate(
+            {"section_name": "Introduction", "candidates": [candidate]}
+        )
 
     monkeypatch.setattr(literature_review_agent.llm, "generate", generate)
     monkeypatch.setattr(
@@ -193,7 +201,7 @@ def test_a_config_error_in_discovery_cancels_the_queued_searches(
         for index in range(30)
     ]
     monkeypatch.setattr(
-        HybridLiteratureAgent, "_collect_search_tasks", lambda agent, outline: tasks
+        literature_review_agent, "collect_search_tasks", lambda outline: tasks
     )
     monkeypatch.setattr(
         literature_review_agent.llm, "generate", misconfigured_calls.call
@@ -222,7 +230,7 @@ def test_a_literature_draft_that_keeps_failing_the_checks_fails_its_stage(
         return edited
 
     monkeypatch.setattr(
-        HybridLiteratureAgent, "_collect_search_tasks", lambda agent, outline: [task]
+        literature_review_agent, "collect_search_tasks", lambda outline: [task]
     )
     monkeypatch.setattr(
         HybridLiteratureAgent,
@@ -245,3 +253,47 @@ def test_a_literature_draft_that_keeps_failing_the_checks_fails_its_stage(
     assert details["rewrite"]["failed_gates"] == ["protected"]
     assert details["verified"] == 1
     assert not (tmp_path / "literature" / "updated_template.tex").exists()
+
+
+def test_discovery_sends_a_reply_that_is_not_a_discovery_result_again(
+    paper, tmp_path, monkeypatch
+):
+    found = {
+        "section_name": "Introduction",
+        "candidates": [{"title": TITLE, "year": "2021", "reason": ""}],
+    }
+    replies = ['{"candidates": [{"name": "LoRA"}]}', json.dumps(found)]
+    sent = []
+
+    class Provider:
+        def complete(self, model, request):
+            sent.append(request)
+            return replies[len(sent) - 1]
+
+    ceiling = frozenset(
+        {
+            llm.Capability.GROUNDED_SEARCH,
+            llm.Capability.TEMPERATURE,
+            llm.Capability.RESPONSE_SCHEMA,
+        }
+    )
+    entry = _core.ProviderEntry(ceiling, lambda: Provider)
+    monkeypatch.setitem(_core.PROVIDERS, "gemini", entry)
+    monkeypatch.setattr(_core, "_instances", {})
+    task = {
+        "section": "Introduction",
+        "focus": "the paper that introduced LoRA",
+        "context": "Must-have citation.",
+        "search_type": "targeted",
+    }
+    outline = json.loads(Path(paper.outline).read_text())
+
+    candidates = literature_agent(paper, tmp_path)._discover_candidates(
+        task, outline, "2024-10"
+    )
+
+    assert candidates == [{"title": TITLE, "year": 2021, "reason": ""}]
+    assert [(request.grounded_search, request.response_schema) for request in sent] == [
+        (True, None),
+        (True, None),
+    ]

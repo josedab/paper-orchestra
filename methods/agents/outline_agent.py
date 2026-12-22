@@ -16,6 +16,7 @@ from utils.common_utils import load_md_file
 from utils import llm
 import json
 
+from methods.outline import Outline
 from methods.prompts.outline_agent import outline_agent_system_prompt
 
 
@@ -43,8 +44,8 @@ class OutlineAgent:
                 "'template.tex':\n" + load_md_file(latex_template_file),
                 load_md_file(conference_guidelines_file),
             ],
-            parse=llm.parse_json,
-        )
+            parse=Outline,
+        ).model_dump()
         if output_filepath is not None:
             with open(output_filepath, "w") as f:
                 json.dump(json_result, f, indent=4)

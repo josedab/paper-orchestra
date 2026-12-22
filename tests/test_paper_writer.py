@@ -7,9 +7,19 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import PLANNED_FIGURE, VALID_OUTLINE
 
 from methods import paper_writer, paper_writer_with_plotting
+from methods.agents.outline_agent import OutlineAgent
+from methods.outline import Outline
 from utils import llm
+from utils.llm import _core
+
+MIS_KEYED_OUTLINE = {
+    "plotting_plan": [],
+    "intro_related_work": VALID_OUTLINE["intro_related_work_plan"],
+    "section_plan": VALID_OUTLINE["section_plan"],
+}
 
 
 @pytest.mark.parametrize("use_plotting", [False, True])
@@ -183,6 +193,15 @@ def test_changed_idea_reruns_every_stage(fake_agents, paper_dirs, use_plotting):
         {"section_plan": [{"subsections": [None]}]},
         {"section_plan": [{"subsections": [{"content_bullets": [1]}]}]},
         {"intro_related_work_plan": {"related_work_strategy": {"subsections": [[]]}}},
+        {},
+        MIS_KEYED_OUTLINE,
+        {
+            **VALID_OUTLINE,
+            "plotting_plan": [
+                {**PLANNED_FIGURE, "figure_id": "Fig A"},
+                {**PLANNED_FIGURE, "figure_id": "fig_a"},
+            ],
+        },
     ],
 )
 def test_invalid_outline_is_written_again(fake_agents, paper_dirs, invalid_outline):
@@ -196,11 +215,101 @@ def test_invalid_outline_is_written_again(fake_agents, paper_dirs, invalid_outli
     assert fake_agents.counts["HybridLiteratureAgent"] == 1
 
 
-def test_outline_without_any_optional_plan_is_valid(tmp_path):
+def test_an_empty_outline_is_invalid(tmp_path):
     outline = tmp_path / "outline_v0.json"
     outline.write_text("{}")
 
-    paper_writer._check_outline(str(outline))
+    with pytest.raises(ValueError):
+        paper_writer._check_outline(str(outline))
+
+
+def test_a_mis_keyed_outline_fails_at_step_1_and_is_never_journaled(
+    fake_agents, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+
+    def write_mis_keyed(agent, output_filepath=None, **inputs):
+        Path(output_filepath).write_text(json.dumps(MIS_KEYED_OUTLINE))
+        return MIS_KEYED_OUTLINE
+
+    monkeypatch.setattr(paper_writer.OutlineAgent, "run", write_mis_keyed)
+
+    assert not paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert not (run_dir / "stage_journal.json").exists()
+    assert fake_agents.counts["HybridLiteratureAgent"] == 0
+    report = run_report(run_dir)
+    assert report["status"] == "failed"
+    assert list(report["stages"]) == ["outline"]
+    assert report["stages"]["outline"]["state"] == "failed"
+    assert "intro_related_work_plan" in report["stages"]["outline"]["error"]
+
+
+def test_an_outline_reply_that_never_validates_fails_step_1_after_every_send(
+    fake_agents, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    sent = []
+
+    class Provider:
+        def complete(self, model, request):
+            sent.append(request.response_schema)
+            return json.dumps(MIS_KEYED_OUTLINE)
+
+    entry = _core.ProviderEntry(
+        frozenset({llm.Capability.RESPONSE_SCHEMA}), lambda: Provider
+    )
+    monkeypatch.setitem(_core.PROVIDERS, "gemini", entry)
+    monkeypatch.setattr(_core, "_instances", {})
+    monkeypatch.setattr(_core, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(paper_writer, "OutlineAgent", OutlineAgent)
+
+    assert not paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert sent == [Outline] * (3 * _core.ATTEMPTS)
+    assert not (run_dir / "outline_v0.json").exists()
+    assert not (run_dir / "stage_journal.json").exists()
+    assert fake_agents.counts["HybridLiteratureAgent"] == 0
+    outline = run_report(run_dir)["stages"]["outline"]
+    assert outline["state"] == "failed"
+    assert "intro_related_work_plan" in outline["error"]
+
+
+def test_an_undivided_section_passes_step_1_on_the_first_send(
+    fake_agents, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    undivided = {"section_title": "5. Conclusion", "content_bullets": ["Restate it."]}
+    reply = {
+        **VALID_OUTLINE,
+        "section_plan": [*VALID_OUTLINE["section_plan"], undivided],
+    }
+    sent = []
+
+    class Provider:
+        def complete(self, model, request):
+            sent.append(request.response_schema)
+            return json.dumps(reply)
+
+    entry = _core.ProviderEntry(
+        frozenset({llm.Capability.RESPONSE_SCHEMA}), lambda: Provider
+    )
+    monkeypatch.setitem(_core.PROVIDERS, "gemini", entry)
+    monkeypatch.setattr(_core, "_instances", {})
+    monkeypatch.setattr(_core, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(paper_writer, "OutlineAgent", OutlineAgent)
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert sent == [Outline]
+    sections = json.loads((run_dir / "outline_v0.json").read_text())["section_plan"]
+    assert sections[-1]["subsections"] == [
+        {
+            "subsection_title": "5. Conclusion",
+            "content_bullets": ["Restate it."],
+            "citation_hints": [],
+        }
+    ]
 
 
 def test_resume_writes_again_an_invalid_outline_an_earlier_run_kept(

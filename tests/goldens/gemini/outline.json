@@ -26,7 +26,268 @@
         "role": "user"
       }
     ],
-    "generationConfig": {},
+    "generationConfig": {
+      "responseJsonSchema": {
+        "$defs": {
+          "IntroRelatedWorkPlan": {
+            "properties": {
+              "introduction_strategy": {
+                "$ref": "#/$defs/IntroductionStrategy"
+              },
+              "related_work_strategy": {
+                "$ref": "#/$defs/RelatedWorkStrategy"
+              }
+            },
+            "required": [
+              "introduction_strategy",
+              "related_work_strategy"
+            ],
+            "title": "IntroRelatedWorkPlan",
+            "type": "object"
+          },
+          "IntroductionStrategy": {
+            "properties": {
+              "hook_hypothesis": {
+                "title": "Hook Hypothesis",
+                "type": "string"
+              },
+              "problem_gap_hypothesis": {
+                "title": "Problem Gap Hypothesis",
+                "type": "string"
+              },
+              "search_directions": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Search Directions",
+                "type": "array"
+              }
+            },
+            "required": [
+              "hook_hypothesis",
+              "problem_gap_hypothesis",
+              "search_directions"
+            ],
+            "title": "IntroductionStrategy",
+            "type": "object"
+          },
+          "PlannedFigure": {
+            "properties": {
+              "aspect_ratio": {
+                "enum": [
+                  "1:1",
+                  "1:4",
+                  "2:3",
+                  "3:2",
+                  "3:4",
+                  "4:1",
+                  "4:3",
+                  "4:5",
+                  "5:4",
+                  "9:16",
+                  "16:9",
+                  "21:9"
+                ],
+                "title": "Aspect Ratio",
+                "type": "string"
+              },
+              "data_source": {
+                "enum": [
+                  "idea.md",
+                  "experimental_log.md",
+                  "both"
+                ],
+                "title": "Data Source",
+                "type": "string"
+              },
+              "figure_id": {
+                "title": "Figure Id",
+                "type": "string"
+              },
+              "objective": {
+                "title": "Objective",
+                "type": "string"
+              },
+              "plot_type": {
+                "enum": [
+                  "plot",
+                  "diagram"
+                ],
+                "title": "Plot Type",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              }
+            },
+            "required": [
+              "figure_id",
+              "title",
+              "plot_type",
+              "data_source",
+              "objective",
+              "aspect_ratio"
+            ],
+            "title": "PlannedFigure",
+            "type": "object"
+          },
+          "RelatedWorkStrategy": {
+            "properties": {
+              "overview": {
+                "title": "Overview",
+                "type": "string"
+              },
+              "subsections": {
+                "items": {
+                  "$ref": "#/$defs/RelatedWorkSubsection"
+                },
+                "title": "Subsections",
+                "type": "array"
+              }
+            },
+            "required": [
+              "overview",
+              "subsections"
+            ],
+            "title": "RelatedWorkStrategy",
+            "type": "object"
+          },
+          "RelatedWorkSubsection": {
+            "properties": {
+              "bridge_to_our_method": {
+                "title": "Bridge To Our Method",
+                "type": "string"
+              },
+              "limitation_hypothesis": {
+                "title": "Limitation Hypothesis",
+                "type": "string"
+              },
+              "limitation_search_queries": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Limitation Search Queries",
+                "type": "array"
+              },
+              "methodology_cluster": {
+                "title": "Methodology Cluster",
+                "type": "string"
+              },
+              "sota_investigation_mission": {
+                "title": "Sota Investigation Mission",
+                "type": "string"
+              },
+              "subsection_title": {
+                "title": "Subsection Title",
+                "type": "string"
+              }
+            },
+            "required": [
+              "subsection_title",
+              "methodology_cluster",
+              "sota_investigation_mission",
+              "limitation_hypothesis",
+              "limitation_search_queries",
+              "bridge_to_our_method"
+            ],
+            "title": "RelatedWorkSubsection",
+            "type": "object"
+          },
+          "SectionPlan": {
+            "additionalProperties": false,
+            "properties": {
+              "citation_hints": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Citation Hints",
+                "type": "array"
+              },
+              "content_bullets": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Content Bullets",
+                "type": "array"
+              },
+              "section_title": {
+                "title": "Section Title",
+                "type": "string"
+              },
+              "subsections": {
+                "items": {
+                  "$ref": "#/$defs/SubsectionPlan"
+                },
+                "title": "Subsections",
+                "type": "array"
+              }
+            },
+            "required": [
+              "section_title"
+            ],
+            "title": "SectionPlan",
+            "type": "object"
+          },
+          "SubsectionPlan": {
+            "properties": {
+              "citation_hints": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Citation Hints",
+                "type": "array"
+              },
+              "content_bullets": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Content Bullets",
+                "type": "array"
+              },
+              "subsection_title": {
+                "title": "Subsection Title",
+                "type": "string"
+              }
+            },
+            "required": [
+              "subsection_title",
+              "content_bullets",
+              "citation_hints"
+            ],
+            "title": "SubsectionPlan",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "intro_related_work_plan": {
+            "$ref": "#/$defs/IntroRelatedWorkPlan"
+          },
+          "plotting_plan": {
+            "items": {
+              "$ref": "#/$defs/PlannedFigure"
+            },
+            "title": "Plotting Plan",
+            "type": "array"
+          },
+          "section_plan": {
+            "items": {
+              "$ref": "#/$defs/SectionPlan"
+            },
+            "title": "Section Plan",
+            "type": "array"
+          }
+        },
+        "required": [
+          "plotting_plan",
+          "intro_related_work_plan",
+          "section_plan"
+        ],
+        "title": "Outline",
+        "type": "object"
+      },
+      "responseMimeType": "application/json"
+    },
     "method": "generateContent",
     "model": "gemini-3.1-pro-preview"
   }

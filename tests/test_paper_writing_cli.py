@@ -141,7 +141,9 @@ def run_real_literature_agent(monkeypatch, titles):
         )
 
     monkeypatch.setattr(paper_writer, "HybridLiteratureAgent", agent)
-    monkeypatch.setattr(agent, "_collect_search_tasks", lambda self, outline: [task])
+    monkeypatch.setattr(
+        literature_review_agent, "collect_search_tasks", lambda outline: [task]
+    )
     monkeypatch.setattr(
         agent,
         "_discover_candidates",

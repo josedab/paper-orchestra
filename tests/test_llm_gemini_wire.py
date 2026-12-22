@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import VALID_OUTLINE
 
 from autoraters import (
     agent_review,
@@ -116,15 +117,22 @@ def _refinement_agent(paper, tmp_path):
 
 
 def test_outline(gemini_wire, golden, paper):
+    gemini_wire.reply_text = json.dumps(VALID_OUTLINE)
     OutlineAgent(model_name=MODEL, cutoff_date=CUTOFF).run(
         paper.idea, paper.experimental_log, paper.template, paper.guidelines
     )
     assert len(gemini_wire.requests) == 1
+    config = gemini_wire.requests[0]["generationConfig"]
+    assert config["responseMimeType"] == "application/json"
+    assert config["responseJsonSchema"]["title"] == "Outline"
     golden("gemini/outline", gemini_wire.requests)
 
 
 @pytest.mark.parametrize("search_type", ["targeted", "exploration"])
 def test_literature_discover(gemini_wire, golden, paper, tmp_path, search_type):
+    gemini_wire.reply_text = json.dumps(
+        {"section_name": "Introduction", "candidates": []}
+    )
     task = {
         "section": "Introduction",
         "focus": "parameter-efficient fine-tuning",
