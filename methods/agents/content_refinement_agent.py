@@ -368,6 +368,12 @@ INSTRUCTION:
                     break
 
                 print(" >> Checking and compiling the new draft...")
+                replies = [parsed]
+
+                def repair(note):
+                    replies.append(self._revise(pdf_bytes, user_prompt_text, note))
+                    return replies[-1]["latex"]
+
                 checked = gate_rewrite(
                     new_tex,
                     stage="refinement",
@@ -375,10 +381,9 @@ INSTRUCTION:
                     citation_keys=citation_keys,
                     cwd=self.work_dir,
                     stem=cur_filename,
-                    repair=lambda note: self._revise(pdf_bytes, user_prompt_text, note)[
-                        "latex"
-                    ],
+                    repair=repair,
                 )
+                parsed = replies[-1]
                 if isinstance(checked, Rejected):
                     print(f" >> {checked.outcome}. Keeping the previous version.")
                     self.revisions_rejected += 1
