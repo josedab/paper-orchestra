@@ -123,7 +123,7 @@ def collect_search_tasks(outline: dict) -> list[dict]:
     # 2. Related Work Micro-Tasks
     rw_strat = plan.get("related_work_strategy", {})
     for sub in rw_strat.get("subsections", []):
-        queries = sub.get("limitation_search_queries", [])
+        queries = [q for q in sub.get("limitation_search_queries", []) if q.strip()]
         if not queries:
             queries = [
                 f"{sub.get('subsection_title', '')} {sub.get('methodology_cluster', '')}"
@@ -159,4 +159,4 @@ def collect_search_tasks(outline: dict) -> list[dict]:
                     }
                 )
 
-    return tasks
+    return [task for task in tasks if task["focus"].strip()]
