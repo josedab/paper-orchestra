@@ -195,6 +195,7 @@
             "type": "object"
           },
           "SectionPlan": {
+            "additionalProperties": false,
             "properties": {
               "section_title": {
                 "title": "Section Title",

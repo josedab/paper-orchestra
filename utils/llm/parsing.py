@@ -7,13 +7,12 @@ _MATH = re.compile(
     re.DOTALL,
 )
 _WORD = re.compile(r"[A-Za-z]+")
-_LATEX_WORDS = frozenset(
-    "nabla neg neq newline newpage noindent nonumber not notin nu tan tanh tau "
-    "text textbf textit textrm texttt textwidth tfrac theta tilde times to top".split()
+_NEWLINE_LATEX_WORDS = frozenset(
+    "nabla neg neq newcommand newline newpage nexists ngeq nleq nmid nocite "
+    "noindent nolimits nonumber normalsize not notag notin nu".split()
 )
 _ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.DOTALL)
 _JSON_ESCAPE_LETTERS = "bfnrt"
-_PROSE_ESCAPE_LETTERS = "nt"
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -40,9 +39,11 @@ def _keep_latex(match: re.Match) -> str:
 def _is_latex(letter: str, word: str, in_math: bool) -> bool:
     if word == letter:
         return False
-    if letter not in _PROSE_ESCAPE_LETTERS:
-        return True
-    return in_math or word in _LATEX_WORDS
+    if letter == "n":
+        return in_math or word in _NEWLINE_LATEX_WORDS
+    if letter == "t":
+        return in_math or word[1].islower()
+    return True
 
 
 def _holds_control(value) -> bool:
@@ -85,7 +86,7 @@ def parse_json(response: str):
 
 
 def parse_latex(response: str):
-    match = re.search(r"```latex\s*(.*?)\s*```(?!\w)", response, re.DOTALL)
+    match = re.search(r"```latex\s*((?:(?!```).)*?)\s*```(?!\w)", response, re.DOTALL)
     return match.group(1) if match and match.group(1) else None
 
 

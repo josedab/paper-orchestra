@@ -14,7 +14,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class PlannedFigure(BaseModel):
@@ -82,6 +82,8 @@ class SubsectionPlan(BaseModel):
 
 
 class SectionPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     section_title: str
     subsections: list[SubsectionPlan] = Field(default_factory=list)
 
