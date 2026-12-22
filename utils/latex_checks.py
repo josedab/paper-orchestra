@@ -1048,6 +1048,9 @@ _TABLE_OPERANDS = {
     "longtable": "om",
     "array": "om",
 }
+# The checks run before TeX does, so a model's *{n} count is written out only
+# up to this many characters.
+_LONGEST_SPEC = 10_000
 _BOX_OPERANDS = {"minipage": "ooom", "subfigure": "om", "subtable": "om"}
 _MATH_ENVIRONMENTS = {
     f"{name}{star}"
@@ -1340,32 +1343,45 @@ def _content_tokens(
 
 
 def _column_material(spec: str, figure: Callable[[str], str]) -> list[_Token]:
-    """What a column spec prints: the @, !, > and < material. Alignment letters,
-    rules and widths are layout."""
-    tokens, index = [], 0
+    """What a column spec prints, each piece tagged with its place. > material
+    starts column k, < material ends it, and @ or ! material fills gap k.
+    Alignment letters, rules and widths are layout."""
+    spec, tokens, columns, index = _repeats_written_out(spec), [], 0, 0
     while index < len(spec):
         character = spec[index]
-        group = _braced_group(spec, index + 1) if character in "@!<>*" else None
-        if character in "@!<>" and group is not None:
+        group = _braced_group(spec, index + 1) if character in "@!<>" else None
+        if group is not None:
             printed = _content_tokens(_inner(spec, group), figure, False)[0]
             if printed:
-                tokens += [("column", character), *printed]
+                place = columns + (character == ">")
+                tokens += [("column", f"{character}{place}"), *printed]
             index = group.after
-        elif character == "*" and group is not None:
-            body = _braced_group(spec, group.after)
-            count = _normal(_inner(spec, group))
-            if body is not None:
-                material = _column_material(_inner(spec, body), figure)
-                tokens += material * (int(count) if count.isdigit() else 1)
-            index = body.after if body is not None else group.after
         elif character in "{[":
             bounds = (_braced_group if character == "{" else _bracketed_option)(
                 spec, index
             )
             index = bounds.after if bounds is not None else index + 1
         else:
+            columns += character.isalpha()
             index += 1
     return tokens
+
+
+def _repeats_written_out(spec: str) -> str:
+    """The spec with each *{n}{columns} replaced by n copies of its columns."""
+    index = spec.find("*")
+    while index != -1:
+        count = _braced_group(spec, index + 1)
+        body = count and _braced_group(spec, count.after)
+        times = count and _normal(_inner(spec, count))
+        if body is None or not times.isdigit():
+            index = spec.find("*", index + 1)
+            continue
+        columns = _inner(spec, body)
+        room = max(_LONGEST_SPEC - len(spec), 0) // max(len(columns), 1)
+        spec = spec[:index] + columns * min(int(times), room) + spec[body.after :]
+        index = spec.find("*", index)
+    return spec
 
 
 def _float_name(kind: str, tokens: tuple) -> str:
