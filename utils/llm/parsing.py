@@ -9,6 +9,7 @@ _UNICODE = re.compile(r"u[0-9a-fA-F]{4}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _DELIMITER = re.compile(r"(?<!\\)(?:\\\\)*(\$\$|\$|\\[()\[\]])")
 _CLOSER = {"$$": "$$", "\\(": "\\)", "\\[": "\\]"}
+_INLINE = frozenset({"$", "\\("})
 _EATEN = re.compile(r"([\t\n\r])([A-Za-z]+)")
 _ESCAPE_LETTER = {"\t": "t", "\n": "n", "\r": "r"}
 _TEXT_COMMANDS = frozenset("""
@@ -69,14 +70,7 @@ def _json_strings(text: str):
         index = stop.end()
 
 
-def _keep_latex(text: str) -> str:
-    strings = list(_json_strings(text))
-    one_backslash = any(
-        _never_text(escape)
-        for start, end in strings
-        for escape in _ESCAPE.findall(text, start, end)
-    )
-
+def _keep_latex(text: str, strings: list, one_backslash: bool) -> str:
     def escape(match: re.Match) -> str:
         name = match.group(1)
         braced = match.string[match.end() : match.end() + 1] == "{"
@@ -97,19 +91,29 @@ class _Ambiguous(ValueError):
     pass
 
 
-def _restore_macro(match: re.Match) -> str:
+def _eaten_macro(match: re.Match) -> str | None:
     control, rest = match.groups()
     name = _ESCAPE_LETTER[control] + rest
-    if name not in _MACROS:
+    return name if name in _MACROS else None
+
+
+def _restore_inline(match: re.Match) -> str:
+    name = _eaten_macro(match)
+    if name is None:
         return match.group(0)
-    if len(rest) == 1:
+    if len(name) == 2:
         raise _Ambiguous(f"{match.group(0)!r} in math could be \\{name}")
     return "\\" + name
 
 
+def _restore_display(match: re.Match) -> str:
+    name = _eaten_macro(match)
+    return "\\" + name if name and len(name) > 2 else match.group(0)
+
+
 def _eats_macro(text: str, at: int) -> bool:
     match = _EATEN.match(text, at)
-    return bool(match) and _ESCAPE_LETTER[match.group(1)] + match.group(2) in _MACROS
+    return bool(match) and _eaten_macro(match) is not None
 
 
 def _inline_closer(text: str, tokens: list, index: int, end: int) -> int | None:
@@ -148,14 +152,19 @@ def _math_spans(text: str):
         else:
             continue
         if closer is not None:
-            yield start, tokens[closer][2]
+            yield kind, start, tokens[closer][2]
             index = closer + 1
 
 
-def _restore_math(text: str) -> str:
+def _restore_math(text: str, repair_display: bool) -> str:
     pieces, last = [], 0
-    for start, end in _math_spans(text):
-        pieces += [text[last:start], _EATEN.sub(_restore_macro, text[start:end])]
+    for kind, start, end in _math_spans(text):
+        span = text[start:end]
+        if kind in _INLINE:
+            span = _EATEN.sub(_restore_inline, span)
+        elif repair_display:
+            span = _EATEN.sub(_restore_display, span)
+        pieces += [text[last:start], span]
         last = end
     return "".join(pieces) + text[last:]
 
@@ -184,7 +193,7 @@ class _Corrupt(Exception):
     pass
 
 
-def _object(pairs: list) -> dict:
+def _object(pairs: list, restore) -> dict:
     value = dict(pairs)
     if len(value) < len(pairs):
         last = {key: index for index, (key, _item) in enumerate(pairs)}
@@ -193,7 +202,7 @@ def _object(pairs: list) -> dict:
         ]
         if _holds_control(dropped):
             raise _Corrupt
-        _map_strings(dropped, _restore_math)
+        _map_strings(dropped, restore)
     return value
 
 
@@ -206,16 +215,24 @@ def _not_json(constant: str):
 
 
 def _decode(text: str):
+    strings = list(_json_strings(text))
+    one_backslash = any(
+        _never_text(escape)
+        for start, end in strings
+        for escape in _ESCAPE.findall(text, start, end)
+    )
+
+    def restore(string: str) -> str:
+        return _restore_math(string, repair_display=one_backslash)
+
     try:
         value = json.loads(
-            _keep_latex(text),
+            _keep_latex(text, strings, one_backslash),
             strict=False,
             parse_constant=_not_json,
-            object_pairs_hook=_object,
+            object_pairs_hook=lambda pairs: _object(pairs, restore),
         )
-        return (
-            _REJECTED if _holds_control(value) else _map_strings(value, _restore_math)
-        )
+        return _REJECTED if _holds_control(value) else _map_strings(value, restore)
     except (_Corrupt, _Ambiguous):
         return _REJECTED
     except (ValueError, RecursionError):
