@@ -2,7 +2,15 @@ import json
 import re
 
 _STRING_OR_TRAILING_COMMA = re.compile(r'"(?:[^"\\]|\\.)*"|,(?=\s*[\]}])', re.DOTALL)
-_MATH = re.compile(r"\$\$.+?\$\$|\$.+?\$|\\\(.+?\\\)|\\\[.+?\\\]", re.DOTALL)
+_MATH = re.compile(
+    r"\$\$.+?\$\$|\$.+?\$|\\\(.+?\\\)|\\\[.+?\\\]|\\begin\{([a-z]+\*?)\}.+?\\end\{\1\}",
+    re.DOTALL,
+)
+_WORD = re.compile(r"[A-Za-z]+")
+_LATEX_WORDS = frozenset(
+    "nabla neg neq newline newpage noindent nonumber not notin nu tan tanh tau "
+    "text textbf textit textrm texttt textwidth tfrac theta tilde times to top".split()
+)
 _ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.DOTALL)
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
@@ -13,19 +21,21 @@ def _keep_latex(match: re.Match) -> str:
         return ""
     math = [span.span() for span in _MATH.finditer(token)]
 
-    # Models write LaTeX inside JSON strings with one backslash. \frac, \theta,
-    # \rho and \beta start with a JSON escape letter, so they are read as LaTeX
-    # when a letter follows. \nabla is read as LaTeX only inside math, because a
-    # newline before a word is common in prose.
+    # Models write LaTeX inside JSON strings with one backslash, and \frac,
+    # \rho and \beta begin with a JSON escape letter. A backspace, form feed or
+    # carriage return before a letter is never prose, so those are LaTeX. A
+    # newline or tab before a letter is prose unless it sits in math or the
+    # letters spell a LaTeX word. \ne and \ni stay off the word list, because a
+    # line can start with "e.g." or "i)".
     def escape(pair: re.Match) -> str:
         char = pair.group(1)
         if len(char) > 1 or char in '"\\/':
             return pair.group(0)
         if char in "bfnrt":
-            after = token[pair.end() : pair.end() + 1]
+            word = _WORD.match(token, pair.start() + 1).group(0)
             in_math = any(start < pair.start() < end for start, end in math)
-            if not (after.isascii() and after.isalpha()) or (
-                char == "n" and not in_math
+            if len(word) == 1 or (
+                char in "nt" and not in_math and word not in _LATEX_WORDS
             ):
                 return pair.group(0)
         return "\\" + pair.group(0)
@@ -73,7 +83,7 @@ def parse_json(response: str):
 
 
 def parse_latex(response: str):
-    match = re.search(r"```latex\s*(.*?)\s*```", response, re.DOTALL)
+    match = re.search(r"```latex\s*(.*?)\s*```(?!\w)", response, re.DOTALL)
     return match.group(1) if match and match.group(1) else None
 
 
