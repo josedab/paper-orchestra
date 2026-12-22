@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -174,10 +175,23 @@ def test_parse_json_rejects_a_string_that_decodes_to_a_control_character(reply):
         ("```latex\n\\section{partial}\n```json\n{}\n```", None),
         ("```latex\n\\section{partial}\n``` json\n{}\n```", None),
         ("```latex\n  \n```", None),
+        ("I can't help with that. Wrap the paper in ```latex ...```", None),
+        ("```latexmk\n-pdf paper.tex\n```", None),
+        (
+            "```latex\n\\verb|```| marks code\n\\section{A}\n```",
+            "\\verb|```| marks code\n\\section{A}",
+        ),
+        ("```latex\n```\n```latex\n\\section{A}\n```", "\\section{A}"),
     ],
 )
 def test_parse_latex(response, latex):
     assert llm.parse_latex(response) == latex
+
+
+def test_parse_latex_rejects_an_unclosed_fence_in_linear_time():
+    started = time.perf_counter()
+    assert llm.parse_latex("```latex\n" + " " * 2048) is None
+    assert time.perf_counter() - started < 1
 
 
 @pytest.mark.parametrize(
@@ -197,6 +211,11 @@ def test_parse_latex(response, latex):
         ("no fences", None, ""),
         ('```json\n{"step": 1}\n```\n```latex\n\\section{A}', None, ""),
         ('```json\n{"step": 1}\n```\n```latex\n\n```', None, ""),
+        (
+            '```json\n{"plan": "keep ```latex x```"}\n```\n```latex\n\\section{Real}\n```',
+            '{"json": {"plan": "keep ```latex x```"}, "latex": "\\\\section{Real}"}',
+            "",
+        ),
     ],
 )
 def test_parse_json_and_latex_needs_a_closed_latex_fence(
