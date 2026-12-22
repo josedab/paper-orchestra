@@ -179,9 +179,6 @@ def test_a_semantic_scholar_error_object_fails_the_evaluation(
     assert not (tmp_path / "ground_truth.json").exists()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="citation F1 reads a record without a paper id as a miss"
-)
 @pytest.mark.parametrize(
     "record",
     [{"paperId": None, "title": TITLE}, None],

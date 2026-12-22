@@ -27,7 +27,7 @@ from threading import Lock
 from utils.pdf_utils import get_paper_references_from_pdf, load_paper
 from utils.common_utils import create_log_folder
 from utils.content_parsing_utils import extract_paper_title_from_citation
-from utils.scholar_utils import S2_API_KEY, s2_search
+from utils.scholar_utils import S2_API_KEY, SemanticScholarError, s2_search
 from utils import llm
 from autoraters.replies import parse_reply
 
@@ -121,17 +121,20 @@ class ReferenceF1V1Evaluator:
         if not paper_title:
             return None
 
-        papers, _ = s2_search(
+        papers, retries = s2_search(
             {"query": paper_title, "limit": 1, "fields": "paperId,title"},
             headers=self.headers,
             timeout=20,
         )
         if not papers:
             return None
-        return {
-            "fetched_paper_id": papers[0]["paperId"],
-            "fetched_paper_title": papers[0]["title"],
-        }
+        paper = papers[0]
+        paper_id = paper.get("paperId") if isinstance(paper, dict) else None
+        if not isinstance(paper_id, str) or not paper_id:
+            raise SemanticScholarError(
+                "error", retries, f"record without a paper id: {paper!r:.200}"
+            )
+        return {"fetched_paper_id": paper_id, "fetched_paper_title": paper.get("title")}
 
     def _get_ids_for_ref_list(self, ref_list: List[str], filler: str = "-1"):
         """
