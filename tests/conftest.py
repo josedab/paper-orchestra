@@ -1,6 +1,8 @@
 import base64
 import hashlib
 import json
+import os
+import shutil
 import socket
 import sys
 from pathlib import Path
@@ -95,6 +97,30 @@ PAPER_FILES = {
         json.dumps([{"name": "accuracy.png", "caption": "Accuracy per method."}]),
     ),
 }
+
+
+TEX_REQUIRED = "PAPER_ORCHESTRA_REQUIRE_TEX"
+
+
+def pytest_runtest_setup(item):
+    if item.get_closest_marker("tex") is None:
+        return
+    missing = [tool for tool in ("pdflatex", "bibtex") if shutil.which(tool) is None]
+    if not missing:
+        return
+    reason = f"{' and '.join(missing)} not on PATH"
+    if os.environ.get(TEX_REQUIRED):
+        pytest.fail(f"{reason}, and {TEX_REQUIRED} forbids skipping", pytrace=False)
+    pytest.skip(reason)
+
+
+def pytest_collection_finish(session):
+    if os.environ.get(TEX_REQUIRED) and not any(
+        item.get_closest_marker("tex") for item in session.items
+    ):
+        raise pytest.UsageError(
+            f"{TEX_REQUIRED} is set, but no collected test is marked tex"
+        )
 
 
 @pytest.fixture
@@ -525,18 +551,40 @@ def misconfigured_calls():
 
 @pytest.fixture
 def fake_tex(monkeypatch):
-    tex = SimpleNamespace(commands=[])
+    tex = SimpleNamespace(
+        commands=[],
+        listings=[],
+        environments=[],
+        pdf_bytes=b"%PDF-1.4\n",
+        first_pass_only=False,
+        log_lines=[],
+        pdflatex_status=0,
+        blg_lines=[],
+        timeout_on=None,
+        missing_program=None,
+    )
 
-    def run(command, cwd=None, timeout=None, **kwargs):
+    def run(command, cwd=None, timeout=None, env=None, **kwargs):
         program, name = command[0], Path(command[-1]).stem
-        tex.commands.append((program, name))
         directory = Path(cwd)
+        tex.commands.append((program, name))
+        tex.listings.append(sorted(path.name for path in directory.iterdir()))
+        tex.environments.append(env)
+        if program == tex.missing_program:
+            raise FileNotFoundError(2, "No such file or directory", program)
+        if program == tex.timeout_on:
+            raise subprocess.TimeoutExpired(command, timeout)
         if program == "pdflatex":
-            (directory / f"{name}.pdf").write_bytes(b"%PDF-1.4\n")
+            aux = directory / f"{name}.aux"
+            first_pass = not aux.exists()
+            aux.write_text("\\relax\n")
+            if tex.pdf_bytes is not None and (first_pass or not tex.first_pass_only):
+                (directory / f"{name}.pdf").write_bytes(tex.pdf_bytes)
             (directory / f"{name}.log").write_text(
-                f"Output written on {name}.pdf (1 page).\n"
+                "".join(f"{line}\n" for line in tex.log_lines)
+                + f"Output written on {name}.pdf (1 page).\n"
             )
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, tex.pdflatex_status, "", "")
         source = (directory / f"{name}.tex").read_text()
         missing = [
             f"{database.strip()}.bib"
@@ -549,6 +597,7 @@ def fake_tex(monkeypatch):
         )
         (directory / f"{name}.blg").write_text(
             "".join(f"I couldn't open database file {bib}\n" for bib in missing)
+            + "".join(f"{line}\n" for line in tex.blg_lines)
         )
         return subprocess.CompletedProcess(command, 2 if missing else 0, "", "")
 
