@@ -1062,3 +1062,52 @@ def test_an_adjustbox_wrapper_keeps_its_content_and_package_options_locked(name)
     assert found(check(wrapped_table(name), exported, stage="format")) == [
         ("protected", "preamble")
     ]
+
+
+ADJUSTBOX_FORMS = {
+    "environment": "\\begin{adjustbox}{KEYS}\nTABLE\n\\end{adjustbox}",
+    "command": "\\adjustbox{KEYS}{TABLE}",
+}
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize("form", sorted(ADJUSTBOX_FORMS))
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (
+            "max width=\\linewidth,caption={Accuracy 78 percent.}",
+            "max width=\\linewidth,caption={Accuracy 87 percent.}",
+        ),
+        ("max width=\\linewidth,label=tab:acc", "max width=\\linewidth,label=tab:loss"),
+        ("max width=\\linewidth", "max width=\\linewidth,discard"),
+        (
+            "max width=\\linewidth,caption={Accuracy, width=78}",
+            "max width=\\linewidth,caption={Accuracy, width=87}",
+        ),
+    ],
+    ids=["caption", "label", "discard", "comma_in_value"],
+)
+def test_an_adjustbox_key_that_changes_what_prints_is_content(name, form, old, new):
+    package = "\\usepackage{adjustbox}\n"
+    original = wrapped_table(name, ADJUSTBOX_FORMS[form].replace("KEYS", old), package)
+    changed = wrapped_table(name, ADJUSTBOX_FORMS[form].replace("KEYS", new), package)
+
+    problems = check(original, changed, stage="format")
+
+    assert found(problems) == [("format_content", "float_tokens")] * 2
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize("form", sorted(ADJUSTBOX_FORMS))
+def test_adjustbox_sizing_and_placement_keys_are_layout(name, form):
+    keys = (
+        "max width=\\linewidth, max height=5cm, max totalheight=5cm, "
+        "width=\\linewidth, height=3cm, totalheight=3cm, scale = 0.9, "
+        "keepaspectratio, center, left, right, valign=t, raise=1pt, "
+        "margin=1pt, padding={1pt 2pt}"
+    )
+    wrapper = ADJUSTBOX_FORMS[form].replace("KEYS", keys)
+    candidate = wrapped_table(name, wrapper, "\\usepackage{adjustbox}\n")
+
+    assert check(wrapped_table(name), candidate, stage="format") == ()

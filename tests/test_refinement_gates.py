@@ -280,3 +280,31 @@ def test_a_format_pass_that_wraps_a_table_in_adjustbox_is_accepted(
 
     assert agent.current_tex.strip() == wrapped.strip()
     assert agent.format_worklogs["v1"]["outcome"] == "ACCEPTED_COMPILE_SUCCESS"
+
+
+def test_a_format_pass_that_discards_an_adjustbox_table_is_rejected(
+    tmp_path, monkeypatch, fake_tex
+):
+    table = "\\begin{tabular}{lrr}\nA & 2 & 5 \\\\\n\\end{tabular}"
+    fitted = (
+        "\\begin{adjustbox}{max width=\\linewidth}\n" + table + "\n\\end{adjustbox}"
+    )
+    draft = document(f"Results \\citep{{Hu2022Lora}}.\n{fitted}").replace(
+        "\\begin{document}", "\\usepackage{adjustbox}\n\\begin{document}"
+    )
+    discarded = draft.replace("max width=\\linewidth", "max width=\\linewidth,discard")
+
+    agent, _, _ = refine(
+        tmp_path,
+        monkeypatch,
+        [],
+        [GOOD],
+        formatting_review=TOO_WIDE,
+        format_replies=["```latex\n" + discarded + "\n```"] * 2,
+        max_reflections=0,
+        draft=draft,
+    )
+
+    assert agent.current_tex == draft
+    assert agent.format_worklogs["v1"]["outcome"] == "REJECTED_GATES:format_content"
+    assert (tmp_path / "work" / "final_refined_paper.tex").read_text() == draft
