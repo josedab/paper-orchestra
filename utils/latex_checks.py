@@ -1077,7 +1077,8 @@ _ROW_ENVIRONMENTS = (
 _LAYOUT_COMMANDS = set(
     "centering raggedright raggedleft noindent newpage clearpage smallskip medskip "
     "bigskip hfill vfill quad qquad tiny scriptsize footnotesize small normalsize "
-    "large Large LARGE huge Huge FloatBarrier toprule midrule bottomrule hline".split()
+    "large Large LARGE huge Huge FloatBarrier toprule midrule bottomrule hline "
+    "arraybackslash".split()
 )
 _LAYOUT_SYMBOLS = {"\\,", "\\!", "\\:", "\\;"}
 _WRAPPERS = set(
@@ -1099,6 +1100,7 @@ _LAYOUT_OPERANDS = {
     "linebreak": "o",
     "nolinebreak": "o",
     "cline": "m",
+    "extracolsep": "m",
 }
 _LAYOUT_LENGTHS = set(
     "tabcolsep arraycolsep textfloatsep dbltextfloatsep floatsep dblfloatsep "
