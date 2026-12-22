@@ -585,3 +585,57 @@ def test_a_written_appendix_is_protected_but_a_new_one_is_allowed(name):
         "\\end{document}", "\\section{Proofs}\nA proof.\n\\end{document}"
     )
     assert check(original, added, stage="sections") == ()
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_verbatim_text_is_content(name):
+    paper = section_draft(name).replace(
+        "We mask most adapter weights.",
+        "We use \\verb|0.1| dropout.\n\\begin{verbatim}\nlr = 0.2\n\\end{verbatim}",
+    )
+
+    for old, new in [("\\verb|0.1|", "\\verb|9.9|"), ("lr = 0.2", "lr = 0.6")]:
+        changed = paper.replace(old, new)
+
+        assert found(check(paper, changed, stage="format")) == [
+            ("format_content", "main_tokens")
+        ], old
+        assert ("protected", "section") in found(
+            check(paper, changed, stage="sections")
+        ), old
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_a_percent_inside_a_url_is_part_of_the_url(name):
+    paper = section_draft(name).replace(
+        "We mask most adapter weights.",
+        "Data is at \\url{https://example.org/ICLR%20Data} and "
+        "\\href{https://example.org/a%20b}{the mirror}.",
+    )
+
+    for stage in ("sections", "refinement"):
+        assert check(literature_draft(name), paper, stage=stage) == ()
+    moved = paper.replace("ICLR%20Data", "ICLR%21Data")
+    assert found(check(paper, moved, stage="format")) == [
+        ("format_content", "main_tokens")
+    ]
+
+
+def test_a_comment_ends_its_line_without_a_space():
+    split_key = ARTICLE % "Adapters \\citep{Good,%\n  Hu2022%\nLora} help."
+
+    assert check(split_key, split_key) == ()
+    joined = (ARTICLE % "Adapters help a lot.").replace("help a lot", "help a%\nlot")
+    assert found(check(ARTICLE % "Adapters help a lot.", joined, stage="format")) == [
+        ("format_content", "main_tokens")
+    ]
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_a_comment_that_joins_two_written_words_changes_the_section(name):
+    literature = literature_draft(name)
+    joined = section_draft(name).replace("Adapters are cheap.", "Adapters are%\ncheap.")
+
+    assert ("protected", "section") in found(
+        check(literature, joined, stage="sections")
+    )
