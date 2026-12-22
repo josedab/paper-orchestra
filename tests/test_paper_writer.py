@@ -275,6 +275,43 @@ def test_an_outline_reply_that_never_validates_fails_step_1_after_every_send(
     assert "intro_related_work_plan" in outline["error"]
 
 
+def test_an_undivided_section_passes_step_1_on_the_first_send(
+    fake_agents, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    undivided = {"section_title": "5. Conclusion", "content_bullets": ["Restate it."]}
+    reply = {
+        **VALID_OUTLINE,
+        "section_plan": [*VALID_OUTLINE["section_plan"], undivided],
+    }
+    sent = []
+
+    class Provider:
+        def complete(self, model, request):
+            sent.append(request.response_schema)
+            return json.dumps(reply)
+
+    entry = _core.ProviderEntry(
+        frozenset({llm.Capability.RESPONSE_SCHEMA}), lambda: Provider
+    )
+    monkeypatch.setitem(_core.PROVIDERS, "gemini", entry)
+    monkeypatch.setattr(_core, "_instances", {})
+    monkeypatch.setattr(_core, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(paper_writer, "OutlineAgent", OutlineAgent)
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert sent == [Outline]
+    sections = json.loads((run_dir / "outline_v0.json").read_text())["section_plan"]
+    assert sections[-1]["subsections"] == [
+        {
+            "subsection_title": "5. Conclusion",
+            "content_bullets": ["Restate it."],
+            "citation_hints": [],
+        }
+    ]
+
+
 def test_resume_writes_again_an_invalid_outline_an_earlier_run_kept(
     fake_agents, paper_dirs, monkeypatch
 ):

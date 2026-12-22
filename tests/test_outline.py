@@ -11,6 +11,11 @@ INTRO = ("intro_related_work_plan", "introduction_strategy")
 RELATED = ("intro_related_work_plan", "related_work_strategy")
 FIRST_SUBSECTION = ("section_plan", 0, "subsections", 0)
 REMOVED = object()
+UNDIVIDED_SECTION = {
+    "section_title": "5. Conclusion",
+    "content_bullets": ["Restate the accuracy gain."],
+    "citation_hints": ["the paper that introduced LoRA"],
+}
 
 
 def edited(*edits):
@@ -49,6 +54,7 @@ def test_the_outline_prompt_example_is_a_valid_outline():
         edited(
             (("plotting_plan",), [PLANNED_FIGURE, {**PLANNED_FIGURE, "figure_id": "b"}])
         ),
+        edited((("section_plan",), [UNDIVIDED_SECTION])),
     ],
     ids=[
         "complete",
@@ -56,6 +62,7 @@ def test_the_outline_prompt_example_is_a_valid_outline():
         "only_a_citation_hint",
         "only_a_related_work_cluster",
         "two_figures",
+        "undivided_section",
     ],
 )
 def test_an_outline_the_pipeline_can_use_is_valid(outline):
@@ -148,3 +155,38 @@ def test_blank_search_entries_plan_no_search():
         "parameter-efficient fine-tuning",
         "2.1 Adapters Adapter tuning",
     ]
+
+
+def test_an_undivided_section_keeps_its_plan_as_one_subsection():
+    outline = Outline.model_validate(
+        edited((("section_plan",), [UNDIVIDED_SECTION]))
+    ).model_dump()
+
+    assert outline["section_plan"] == [
+        {
+            "section_title": "5. Conclusion",
+            "subsections": [
+                {
+                    "subsection_title": "5. Conclusion",
+                    "content_bullets": ["Restate the accuracy gain."],
+                    "citation_hints": ["the paper that introduced LoRA"],
+                }
+            ],
+        }
+    ]
+    assert Outline.model_validate(outline).model_dump() == outline
+
+
+def test_the_prompt_example_with_a_flat_abstract_plans_the_same_searches():
+    example = llm.parse_json(outline_agent_system_prompt.format(cutoff_date="2024-10"))
+    abstract = example["section_plan"][0]
+    flat = {
+        "section_title": abstract["section_title"],
+        "content_bullets": abstract["subsections"][0]["content_bullets"],
+        "citation_hints": abstract["subsections"][0]["citation_hints"],
+    }
+    flattened = {**example, "section_plan": [flat, *example["section_plan"][1:]]}
+
+    tasks = collect_search_tasks(Outline.model_validate(flattened).model_dump())
+
+    assert len(tasks) == len(collect_search_tasks(example)) == 15
