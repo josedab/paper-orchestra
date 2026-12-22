@@ -853,3 +853,44 @@ def test_a_repeated_column_keeps_its_material_in_place(name):
     repeated = three_column_table(name, "l*{2}{>{-}r}")
 
     assert check(original, repeated, stage="format") == ()
+
+
+@pytest.mark.parametrize(
+    "body, problem",
+    [
+        ("Adapters \\nocite%\n  {Bad} help.", ("citations", "unknown_citation")),
+        (
+            "\\includegraphics[width=\\linewidth]%\n  {missing.png}",
+            ("figures", "missing_figure"),
+        ),
+    ],
+    ids=["citation", "figure"],
+)
+def test_a_comment_line_before_an_argument_still_leads_to_it(body, problem):
+    document = ARTICLE % body
+
+    assert found(check(document, document)) == [problem]
+
+
+VERBATIM_AFTER_COMMENT = "\\begin%\n{verbatim}\nlr = 0.2 % rate\n\\end{verbatim}"
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["\\begin%\n  {center}\nAdapters help.\n\\end{center}", VERBATIM_AFTER_COMMENT],
+    ids=["center", "verbatim"],
+)
+def test_a_comment_line_before_an_environment_name_still_leads_to_it(body):
+    document = ARTICLE % body
+
+    assert check(document, document) == ()
+
+
+def test_verbatim_begun_after_a_comment_line_keeps_its_percent_text():
+    changed = VERBATIM_AFTER_COMMENT.replace("% rate", "% gain")
+
+    problems = check(
+        ARTICLE % VERBATIM_AFTER_COMMENT, ARTICLE % changed, stage="format"
+    )
+
+    assert found(problems) == [("format_content", "main_tokens")]
