@@ -894,3 +894,28 @@ def test_verbatim_begun_after_a_comment_line_keeps_its_percent_text():
     )
 
     assert found(problems) == [("format_content", "main_tokens")]
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "begin, end",
+    [
+        ("\\begin{tabular}{>{\\centering\\arraybackslash}p{2cm}rr}", "\\end{tabular}"),
+        (
+            "\\begin{tabular}{>{\\raggedright\\arraybackslash}p{2cm}rr}",
+            "\\end{tabular}",
+        ),
+        (
+            "\\begin{tabular*}{\\linewidth}{@{\\extracolsep{\\fill}}lrr}",
+            "\\end{tabular*}",
+        ),
+    ],
+    ids=["centered_paragraph", "ragged_paragraph", "stretched"],
+)
+def test_a_column_operand_that_only_aligns_or_spaces_is_layout(name, begin, end):
+    original = three_column_table(name, "lrr")
+    candidate = original.replace("\\begin{tabular}{lrr}", begin).replace(
+        "\\end{tabular}", end
+    )
+
+    assert check(original, candidate, stage="format") == ()
