@@ -111,6 +111,9 @@ def test_an_outline_the_pipeline_can_use_is_valid(outline):
             (("section_plan", 0, "subsections"), REMOVED),
         ),
         edited(
+            (("section_plan", 0, "citation_hints"), ["the paper that introduced LoRA"])
+        ),
+        edited(
             (
                 ("plotting_plan",),
                 [
@@ -132,6 +135,7 @@ def test_an_outline_the_pipeline_can_use_is_valid(outline):
         "figure_without_id",
         "blank_figure_id",
         "mis_keyed_subsections",
+        "divided_section_with_its_own_hints",
         "figure_ids_naming_one_file",
     ],
 )

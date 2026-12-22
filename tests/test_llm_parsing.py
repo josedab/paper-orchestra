@@ -22,6 +22,9 @@ pytestmark = pytest.mark.usefixtures("hermetic")
         ('{"path": "C:\\data"}', {"path": "C:\\data"}),
         ('```json\nnot json\n```\n{"a": 1}', {"a": 1}),
         ("[x] then {broken", None),
+        ('{"a": NaN}', None),
+        ("42", None),
+        ('"text"', None),
         ("no json here", None),
         ("", None),
         (None, None),
@@ -93,6 +96,10 @@ def test_parse_json_reads_a_latex_command_as_latex(text):
         ),
         ('{"eq": "$\\\\mathcal{L}$",}', {"eq": "$\\mathcal{L}$"}),
         ('{"reason": "Accuracy\\tHigh"}', {"reason": "Accuracy\tHigh"}),
+        (
+            '{"eq": "\\sigma", "table": "Name\\tAccuracy"}',
+            {"eq": "\\sigma", "table": "Name\tAccuracy"},
+        ),
         ('{"note": "see below\\ne.g. this"}', {"note": "see below\ne.g. this"}),
         ('{"note": "steps:\\ni) first"}', {"note": "steps:\ni) first"}),
         (
@@ -140,7 +147,11 @@ def template_macros():
     names = set()
     for path in [*templates.glob("*/*.tex"), *templates.glob("*/*.sty")]:
         text = path.read_text(encoding="utf-8", errors="replace")
-        names |= set(re.findall(r"\\(?:re)?newcommand\*?\{?\\([A-Za-z]+)", text))
+        names |= set(
+            re.findall(
+                r"\\(?:(?:re)?newcommand|providecommand)\*?\{?\\([A-Za-z]+)", text
+            )
+        )
         names |= set(re.findall(r"\\def\\([A-Za-z]+)", text))
         names |= set(re.findall(r"\\DeclareMathOperator\*?\{\\([A-Za-z]+)\}", text))
     return sorted(names)
@@ -159,8 +170,15 @@ def test_parse_json_rejects_a_string_that_decodes_to_a_control_character(reply):
     assert llm.parse_json(reply) is None
 
 
-def test_parse_json_never_salvages_part_of_a_rejected_reply():
-    assert llm.parse_json('[{"winner": "paper_1"}, "bad\\u0007"]') is None
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '[{"winner": "paper_1"}, "bad\\u0007"]',
+        '[Verdict]\n[{"winner": "paper_1"}, "bad\\u0007"]',
+    ],
+)
+def test_parse_json_never_salvages_part_of_a_rejected_reply(reply):
+    assert llm.parse_json(reply) is None
 
 
 @pytest.mark.parametrize(
@@ -192,10 +210,22 @@ def test_parse_latex(response, latex):
     assert llm.parse_latex(response) == latex
 
 
-def test_parse_latex_rejects_an_unclosed_fence_in_linear_time():
+@pytest.mark.parametrize(
+    "reply",
+    ["```latex\n" + " " * 2048, "```latex\n```" + " " * 32768 + "`"],
+)
+def test_parse_latex_rejects_an_unclosed_fence_in_linear_time(reply):
     started = time.perf_counter()
-    assert llm.parse_latex("```latex\n" + " " * 2048) is None
-    assert time.perf_counter() - started < 1
+    assert llm.parse_latex(reply) is None
+    assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\n"])
+def test_a_fence_inside_a_worklog_string_is_never_the_paper(separator):
+    plan = separator.join(["example", "```latex", "DECOY", "```", "end"])
+    worklog = '{"plan": "' + plan + '"}'
+    reply = f"```json\n{worklog}\n```\n```latex\n\\section{{Real}}\n```"
+    assert json.loads(llm.parse_json_and_latex(reply))["latex"] == "\\section{Real}"
 
 
 @pytest.mark.parametrize(
