@@ -66,6 +66,7 @@ class _PaperRun:
     final_pdf_path: str
     writer_model_name: str
     reflection_model_name: str
+    reviewer_model_name: str
     research_cutoff: str
     use_plotting: bool
     plotting_model_name: str
@@ -144,13 +145,16 @@ def _stages(run: _PaperRun):
         ),
         Stage(
             name="refinement",
-            version="2",
+            version="3",
             inputs={
                 "latex_writeup": run.latex_writeup_dir,
                 "experimental_log": run.experimental_log_file_path,
                 "citation_map": run.citation_map_path,
             },
-            settings={"reflection_model_name": run.reflection_model_name},
+            settings={
+                "reflection_model_name": run.reflection_model_name,
+                "reviewer_model_name": run.reviewer_model_name,
+            },
             outputs=(
                 "content_refinement_workdir/final_refined_paper.pdf",
                 "content_refinement_workdir/final_refined_paper.tex",
@@ -349,6 +353,7 @@ def _run_refinement(run: _PaperRun):
         model_name=run.reflection_model_name,
         max_reflections=3,
         work_dir=run.content_refinement_workdir,
+        reviewer_model_name=run.reviewer_model_name,
     )
     refined_pdf_path = agent.run(texfile_path=run.raw_draft_tex_path)
     if not osp.exists(refined_pdf_path):
@@ -371,6 +376,7 @@ def write_single_paper(
     plotting_model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     plotting_max_critic_rounds: int = 3,
+    reviewer_model_name: str = "gemini-3-flash-preview",
     resume: bool = False,
 ):
     time_log = {"Start_Time_Absolute": time.time()}
@@ -415,6 +421,7 @@ def write_single_paper(
         final_pdf_path=osp.join(base_dir, "final_paper.pdf"),
         writer_model_name=writer_model_name,
         reflection_model_name=reflection_model_name,
+        reviewer_model_name=reviewer_model_name,
         research_cutoff=research_cutoff,
         use_plotting=use_plotting,
         plotting_model_name=plotting_model_name,
@@ -570,6 +577,7 @@ def process_paper_task(
     plotting_model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     plotting_max_critic_rounds: int = 3,
+    reviewer_model_name: str = "gemini-3-flash-preview",
 ):
     """
     Worker function to process a single paper.
@@ -619,6 +627,7 @@ def process_paper_task(
                 plotting_model_name=plotting_model_name,
                 image_model_name=image_model_name,
                 plotting_max_critic_rounds=plotting_max_critic_rounds,
+                reviewer_model_name=reviewer_model_name,
             )
 
             if success:
@@ -743,6 +752,7 @@ def run_batch_writeup(
     plotting_model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     plotting_max_critic_rounds: int = 3,
+    reviewer_model_name: str = "gemini-3-flash-preview",
 ):
     if output_dir == "":
         output_dir = create_log_folder(prefix=output_dir_prefix, date_str=date_str)
@@ -781,6 +791,7 @@ def run_batch_writeup(
                 plotting_model_name=plotting_model_name,
                 image_model_name=image_model_name,
                 plotting_max_critic_rounds=plotting_max_critic_rounds,
+                reviewer_model_name=reviewer_model_name,
             ): paper["paper_id"]
             for paper in papers_to_process
         }

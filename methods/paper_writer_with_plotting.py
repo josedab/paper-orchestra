@@ -26,6 +26,7 @@ def write_single_paper(
     image_model_name: str = "gemini-3-pro-image-preview",
     research_cutoff: str = "2024-11",
     plotting_max_critic_rounds: int = 3,
+    reviewer_model_name: str = "gemini-3-flash-preview",
 ):
     return paper_writer.write_single_paper(
         base_dir=base_dir,
@@ -39,6 +40,7 @@ def write_single_paper(
         plotting_model_name=plotting_model_name,
         image_model_name=image_model_name,
         plotting_max_critic_rounds=plotting_max_critic_rounds,
+        reviewer_model_name=reviewer_model_name,
     )
 
 
@@ -53,6 +55,7 @@ def process_paper_task(
     image_model_name,
     plotting_max_critic_rounds,
     research_cutoff,
+    reviewer_model_name="gemini-3-flash-preview",
 ):
     return paper_writer.process_paper_task(
         paper=paper,
@@ -66,6 +69,7 @@ def process_paper_task(
         plotting_model_name=plotting_model_name,
         image_model_name=image_model_name,
         plotting_max_critic_rounds=plotting_max_critic_rounds,
+        reviewer_model_name=reviewer_model_name,
     )
 
 
@@ -86,6 +90,7 @@ def run_batch_writeup(
     research_cutoff: str = "2024-11",
     n_papers=-1,
     max_workers=4,
+    reviewer_model_name: str = "gemini-3-flash-preview",
 ):
     return paper_writer.run_batch_writeup(
         latex_template_dir=latex_template_dir,
@@ -105,4 +110,5 @@ def run_batch_writeup(
         plotting_model_name=plotting_model_name,
         image_model_name=image_model_name,
         plotting_max_critic_rounds=plotting_max_critic_rounds,
+        reviewer_model_name=reviewer_model_name,
     )

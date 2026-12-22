@@ -88,6 +88,7 @@ python paper_writing_cli.py \
 *   `--resume`: Reuse the stages that a previous run in `--output_dir` completed. A stage whose inputs or settings changed runs again, along with the stages that depend on it. Requires `--output_dir`. `--research_cutoff` defaults to the current month, so pass the first run's value when resuming in a later month or every stage reruns.
 *   `--writer_model_name`: LLM for writer and literature agents.
 *   `--reflection_model_name`: LLM for reflection agents.
+*   `--reviewer_model_name`: LLM that reviews each refinement round and judges whether a revision beats the version it replaces (Default: `gemini-3-flash-preview`). A revision is kept only when this model prefers it in both presentation orders, after reading both versions and the experimental log. Pick a model from another family than `--reflection_model_name`, such as `copilot:claude-sonnet-5.5`. If the two name the same model, the run prints a warning and records in `run_report.json` that the judge was not independent.
 *   `--plotting_model_name`: LLM for the plotting agent.
 *   `--image_model_name`: Image generation model for diagrams. Only Gemini image models work here.
 
