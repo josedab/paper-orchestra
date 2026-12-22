@@ -172,12 +172,8 @@ def test_refinement_format_review(gemini_wire, golden, paper, tmp_path, monkeypa
     golden("gemini/refinement_format_review", gemini_wire.requests)
 
 
-def test_refinement_run(gemini_wire, golden, paper, tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        content_refinement_agent,
-        "compile_latex",
-        lambda cwd, pdf_file, texfile_name: Path(pdf_file).write_bytes(PDF),
-    )
+def test_refinement_run(gemini_wire, golden, paper, tmp_path, monkeypatch, fake_tex):
+    fake_tex.pdf_bytes = PDF
     monkeypatch.setattr(
         content_refinement_agent, "pdf_to_grid_images", lambda pdf_path, output_dir: []
     )

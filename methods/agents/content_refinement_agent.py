@@ -273,10 +273,7 @@ Respond in JSON format with the following structure:
         ) as f:
             f.write(self.current_tex)
 
-        compile_latex(self.work_dir, initial_pdf_path, "initial_draft")
-        print(f" >> Initial PDF saved to {initial_pdf_path}")
-
-        if not os.path.exists(initial_pdf_path):
+        if not compile_latex(self.work_dir, initial_pdf_path, "initial_draft").ok:
             print(" >> Error: Initial PDF failed to compile. Cannot review.")
             return f" >> Error: Initial PDF '{initial_pdf_path}' failed to compile. Cannot review."
 
@@ -371,9 +368,7 @@ INSTRUCTION:
                     f.write(new_tex)
 
                 print(" >> Compiling new draft...")
-                compile_latex(self.work_dir, cur_pdf_path, cur_filename)
-
-                if not os.path.exists(cur_pdf_path):
+                if not compile_latex(self.work_dir, cur_pdf_path, cur_filename).ok:
                     print(" >> Compilation Failed. Retrying with previous version...")
                     self.revisions_uncompilable += 1
                     self._degrade(f"revision {i+1} did not compile")
@@ -605,9 +600,9 @@ block.
                 with open(candidate_tex_path, "w", encoding="utf-8") as f:
                     f.write(new_tex)
 
-                compile_latex(self.work_dir, candidate_pdf_path, candidate_tex_name)
-
-                if os.path.exists(candidate_pdf_path):
+                if compile_latex(
+                    self.work_dir, candidate_pdf_path, candidate_tex_name
+                ).ok:
                     print(f" >> Formatting iteration {fmt_i+1} compiled successfully.")
                     self.current_tex = new_tex
                     final_valid_pdf_path = candidate_pdf_path
@@ -648,10 +643,7 @@ block.
         with open(final_tex_path, "w", encoding="utf-8") as f:
             f.write(self.current_tex)
 
-        if os.path.exists(final_valid_pdf_path):
-            shutil.copy(final_valid_pdf_path, final_pdf_output_path)
-        else:
-            compile_latex(self.work_dir, final_pdf_output_path, "final_refined_paper")
+        shutil.copy(final_valid_pdf_path, final_pdf_output_path)
 
         print(
             f" >> Process Complete. Final Score: {self.current_score}, Final PDF at: {final_pdf_output_path}"

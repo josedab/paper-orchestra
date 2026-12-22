@@ -562,6 +562,7 @@ def fake_tex(monkeypatch):
         blg_lines=[],
         timeout_on=None,
         missing_program=None,
+        fails=lambda name: False,
     )
 
     def run(command, cwd=None, timeout=None, env=None, **kwargs):
@@ -580,11 +581,13 @@ def fake_tex(monkeypatch):
             aux.write_text("\\relax\n")
             if tex.pdf_bytes is not None and (first_pass or not tex.first_pass_only):
                 (directory / f"{name}.pdf").write_bytes(tex.pdf_bytes)
+            error = ["! Undefined control sequence."] if tex.fails(name) else []
             (directory / f"{name}.log").write_text(
-                "".join(f"{line}\n" for line in tex.log_lines)
+                "".join(f"{line}\n" for line in [*error, *tex.log_lines])
                 + f"Output written on {name}.pdf (1 page).\n"
             )
-            return subprocess.CompletedProcess(command, tex.pdflatex_status, "", "")
+            status = 1 if error else tex.pdflatex_status
+            return subprocess.CompletedProcess(command, status, "", "")
         source = (directory / f"{name}.tex").read_text()
         missing = [
             f"{database.strip()}.bib"

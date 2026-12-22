@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import pytest
 
@@ -8,7 +7,7 @@ from methods.agents import content_refinement_agent
 from methods.agents.content_refinement_agent import ContentRefinementAgent
 from utils import llm
 
-pytestmark = pytest.mark.usefixtures("hermetic")
+pytestmark = pytest.mark.usefixtures("hermetic", "fake_tex")
 DRAFT = "\\documentclass{article}\\begin{document}draft\\end{document}"
 GOOD = {"Overall": 5, "Soundness": 3}
 UNAVAILABLE = llm.CallFailed(llm.parse_model("gemini:fake"), 5, False, "503")
@@ -27,7 +26,6 @@ def run_refinement(
     failures={},
     replies={},
     max_reflections=1,
-    compiles=lambda name: True,
 ):
     reviews = iter(reviews)
     calls = {
@@ -51,8 +49,6 @@ def run_refinement(
         return {**REPLIES, **replies}[call]
 
     for name, stub in {
-        "compile_latex": lambda cwd, pdf, name: compiles(name)
-        and Path(pdf).write_bytes(b"%PDF"),
         "pdf_to_grid_images": lambda pdf, output_dir: [],
         "load_paper": lambda pdf_path: "paper text",
         "perform_review_agentreview": review,
@@ -294,9 +290,10 @@ def test_a_canonical_formatting_review_comes_back_unchanged(tmp_path, monkeypatc
 
 
 def test_uncompilable_revisions_and_formatting_fixes_are_degraded(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, fake_tex
 ):
     issue = {"Figure 1": {"detected_issue": "too wide", "suggested_fix": "scale"}}
+    fake_tex.fails = lambda name: name != "initial_draft"
 
     agent = run_refinement(
         tmp_path,
@@ -304,7 +301,6 @@ def test_uncompilable_revisions_and_formatting_fixes_are_degraded(
         [GOOD],
         replies={"formatting_review": {"figure_and_tables": issue}},
         max_reflections=3,
-        compiles=lambda name: name == "initial_draft",
     )
 
     assert agent.outcome.degraded == (
@@ -344,10 +340,7 @@ def test_a_failed_baseline_review_still_writes_an_empty_content_worklog(
     assert json.loads(worklog.read_text()) == {}
 
 
-def test_a_missing_input_file_raises(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        content_refinement_agent, "compile_latex", lambda cwd, pdf, name: None
-    )
+def test_a_missing_input_file_raises(tmp_path):
     (tmp_path / "draft.tex").write_text(DRAFT)
     agent = ContentRefinementAgent(
         str(tmp_path / "log.md"),

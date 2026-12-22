@@ -31,3 +31,23 @@ jobs:
           name: recorded-goldens
           path: tests/goldens/_recorded/
           if-no-files-found: ignore
+  tex:
+    runs-on: ubuntu-24.04
+    env:
+      PAPER_ORCHESTRA_REQUIRE_TEX: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install TeX Live and system libraries for opencv
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
+            texlive-binaries texlive-latex-base texlive-latex-recommended \
+            texlive-latex-extra texlive-fonts-recommended
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt pytest
+      - name: Run the tests that need pdflatex and bibtex
+        run: python -m pytest -q -rs --strict-markers -m tex
