@@ -789,3 +789,45 @@ def test_a_space_before_a_url_argument_is_layout(name):
     spaced = paper.replace("\\href{", "\\href {").replace("\\url{", "\\url {")
 
     assert check(paper, spaced, stage="format") == ()
+
+
+def bibliography_start(name):
+    return "{\n    \\small" if name == "cvpr2025" else "%%%%%%%%% REFERENCES"
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize("where", ["after_prose", "beside_own_label"])
+def test_one_section_does_not_stand_in_for_two(name, where):
+    draft = section_draft(name)
+    if where == "after_prose":
+        draft = draft.replace("\\section{Conclusion}\n", "").replace(
+            "Sparse adapters work.", ""
+        )
+    else:
+        draft = without_section(draft, "Conclusion", bibliography_start(name))
+        draft = draft.replace(
+            "\\label{sec:experiments}",
+            "\\label{sec:experiments}\\label{sec:conclusion}",
+        )
+
+    problems = check(literature_draft(name), draft, stage="sections")
+
+    assert found(problems) == [("completeness", "missing")]
+    assert "'Conclusion'" in problems[0].message
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "\\section{Training\\label{sec:method}}",
+        "\\section[Training]{Training\\label{sec:method}}",
+    ],
+    ids=["in_title", "after_short_title"],
+)
+def test_a_label_inside_the_heading_keeps_a_renamed_section(name, heading):
+    renamed = section_draft(name).replace(
+        "\\section{Methodology}\n\\label{sec:method}", heading
+    )
+
+    assert check(literature_draft(name), renamed, stage="sections") == ()
