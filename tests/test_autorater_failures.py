@@ -1,5 +1,6 @@
 import json
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -702,3 +703,54 @@ def test_priorities_follow_the_reference_numbers_not_the_reply_order(
 
     cache = json.loads((tmp_path / "ground_truth.json").read_text())
     assert (cache["p0_ids"], cache["p1_ids"]) == (["idA"], ["idB"])
+
+
+def mentions(request, word):
+    return any(
+        word.encode() in (part.data if isinstance(part, llm.Pdf) else part.encode())
+        for part in request.parts
+    )
+
+
+@pytest.mark.xfail(strict=True, reason="an SxS summary does not count failed pairs")
+@pytest.mark.parametrize(
+    "batch",
+    [
+        sxs_paper_quality.perform_sxs_paper_quality_batch,
+        sxs_lit_review_quality.perform_sxs_lit_review_batch,
+    ],
+    ids=["paper", "lit_review"],
+)
+def test_an_sxs_batch_summary_counts_its_failed_pairs(
+    model, monkeypatch, tmp_path, batch
+):
+    monkeypatch.setattr(
+        sxs_lit_review_quality,
+        "load_paper",
+        lambda path, min_size: Path(path).read_text(),
+    )
+    write_pdfs(
+        tmp_path,
+        *(
+            f"{project}/{pair}/paper.pdf"
+            for project in ("ours", "theirs")
+            for pair in ("good", "broken")
+        ),
+    )
+    model.replies = [
+        lambda request: ERROR_REPLY if mentions(request, "broken") else VERDICT
+    ]
+
+    batch(
+        str(tmp_path / "ours"),
+        str(tmp_path / "theirs"),
+        "paper.pdf",
+        "paper.pdf",
+        "ours",
+        "theirs",
+        output_folder=str(tmp_path / "sxs"),
+    )
+
+    [results] = (tmp_path / "sxs").iterdir()
+    stats = json.loads(results.read_text())["_summary_stats"]
+    assert (stats["total_valid_evals"], stats.get("failed_evals")) == (1, 1)
