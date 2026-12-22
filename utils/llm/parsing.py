@@ -2,14 +2,11 @@ import json
 import re
 
 _STRING_OR_TRAILING_COMMA = re.compile(r'"(?:[^"\\]|\\.)*"|,(?=\s*[\]}])', re.DOTALL)
-_MATH = re.compile(
-    r"\$\$.+?\$\$|\$.+?\$|\\\(.+?\\\)|\\\[.+?\\\]|\\begin\{([a-z]+\*?)\}.+?\\end\{\1\}",
-    re.DOTALL,
-)
 _WORD = re.compile(r"[A-Za-z]+")
 _NEWLINE_LATEX_WORDS = frozenset(
-    "nabla neg neq newcommand newline newpage nexists ngeq nleq nmid nocite "
-    "noindent nolimits nonumber normalsize not notag notin nu".split()
+    "nabla natural neg neq newcommand newenvironment newlength newline newpage "
+    "nexists ngeq nicefrac nleq nmid nocite noindent nolimits nonumber norm "
+    "normalsize not notag notin nu null".split()
 )
 _ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.DOTALL)
 _JSON_ESCAPE_LETTERS = "bfnrt"
@@ -20,7 +17,6 @@ def _keep_latex(match: re.Match) -> str:
     token = match.group(0)
     if not token.startswith('"'):
         return ""
-    math = [span.span() for span in _MATH.finditer(token)]
 
     def escape(pair: re.Match) -> str:
         char = pair.group(1)
@@ -28,21 +24,20 @@ def _keep_latex(match: re.Match) -> str:
             return pair.group(0)
         if char in _JSON_ESCAPE_LETTERS:
             word = _WORD.match(token, pair.start() + 1).group(0)
-            in_math = any(start < pair.start() < end for start, end in math)
-            if not _is_latex(char, word, in_math):
+            if not _is_latex(char, word):
                 return pair.group(0)
         return "\\" + pair.group(0)
 
     return _ESCAPE.sub(escape, token)
 
 
-def _is_latex(letter: str, word: str, in_math: bool) -> bool:
+def _is_latex(letter: str, word: str) -> bool:
     if word == letter:
         return False
     if letter == "n":
-        return in_math or word in _NEWLINE_LATEX_WORDS
+        return word in _NEWLINE_LATEX_WORDS
     if letter == "t":
-        return in_math or word[1].islower()
+        return word[1].islower()
     return True
 
 
@@ -86,7 +81,9 @@ def parse_json(response: str):
 
 
 def parse_latex(response: str):
-    match = re.search(r"```latex\s*((?:(?!```).)*?)\s*```(?!\w)", response, re.DOTALL)
+    match = re.search(
+        r"```latex\s*((?:(?!```).)*?)\s*```(?![ \t]*\w)", response, re.DOTALL
+    )
     return match.group(1) if match and match.group(1) else None
 
 
