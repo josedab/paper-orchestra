@@ -1,0 +1,399 @@
+from pathlib import Path, PurePosixPath
+
+import pytest
+
+from utils import latex_checks
+
+TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
+KEYS = frozenset({"Good", "Hu2022Lora"})
+ARTICLE = (
+    "\\documentclass{article}\n\\usepackage{graphicx}\n\\usepackage{natbib}\n"
+    "\\begin{document}\n%s\n\\bibliographystyle{plainnat}\n"
+    "\\bibliography{references}\n\\end{document}\n"
+)
+
+
+def check(original, candidate, stage="refinement", files=(), keys=KEYS):
+    return latex_checks.check_rewrite(
+        original,
+        candidate,
+        stage=stage,
+        citation_keys=keys,
+        files=frozenset(PurePosixPath(name) for name in files),
+    )
+
+
+def found(problems):
+    return [(problem.gate, problem.kind) for problem in problems]
+
+
+def template(name):
+    return (TEMPLATES / name / "template.tex").read_text()
+
+
+def fill(source, **sections):
+    for placeholder, text in sections.items():
+        source = source.replace(f"{placeholder} here.", text)
+    return source
+
+
+FILLED = {
+    "Abstract": "We train sparse adapters.",
+    "Introduction": "Adapters \\citep{Hu2022Lora} are cheap.",
+    "Related work": "Prior work \\citet{Hu2022Lora} uses low-rank updates.",
+    "Methodology": "We mask most adapter weights.",
+    "Experimental setup, results, and analysis": "Accuracy rises from 0.71 to 0.78.",
+    "Conclusion": "Sparse adapters work.",
+}
+
+
+@pytest.mark.parametrize(
+    "citation",
+    [
+        "\\cite{Good,Bad}",
+        "\\citep*{Good, Bad}",
+        "\\citet{Bad}",
+        "\\citealp{Good,Bad}",
+        "\\citeauthor{Bad}",
+        "\\citeyear{Bad}",
+        "\\Citep{Bad}",
+        "\\nocite{Bad}",
+        "\\citep[see {x[y]}][p.~7]{Good, Bad}",
+    ],
+)
+def test_an_unknown_cite_key_is_rejected(citation):
+    document = ARTICLE % f"Adapters {citation} help."
+
+    problems = check(document, document)
+
+    assert found(problems) == [("citations", "unknown_citation")]
+    assert "`Bad`" in problems[0].message
+
+
+def test_known_cite_keys_and_commented_cites_pass():
+    document = ARTICLE % (
+        "Adapters \\citep{Good} help. \\nocite{*}\n% \\citep{Bad} is commented out"
+    )
+
+    assert check(document, document) == ()
+
+
+@pytest.mark.parametrize(
+    "files, ok",
+    [((), False), (("figures/loss.png",), True), (("loss.png",), True)],
+)
+def test_a_missing_figure_is_rejected(files, ok):
+    document = ARTICLE % (
+        "\\graphicspath{{plots/}{figures/}}\n"
+        "\\includegraphics*[width=.8\\linewidth]{loss}"
+    )
+
+    problems = check(document, document, files=files)
+
+    assert (problems == ()) is ok
+    if not ok:
+        assert found(problems) == [("figures", "missing_figure")]
+        assert "loss" in problems[0].message
+        assert "'plots/'" in problems[0].message
+
+
+@pytest.mark.parametrize(
+    "graphics, files, ok",
+    [
+        ("\\includegraphics{plot.pdf}", ("plot.pdf",), True),
+        ("\\includegraphics{plot.pdf}", ("plot.png",), False),
+        ("\\includegraphics{plot}", ("plot.jpg",), True),
+        (
+            "\\DeclareGraphicsExtensions{.png}\n\\includegraphics{plot}",
+            ("plot.jpg",),
+            False,
+        ),
+        ("\\includegraphics{../outside.png}", ("outside.png",), False),
+        ("\\includegraphics{\\figurefile}", ("plot.png",), False),
+    ],
+    ids=[
+        "explicit",
+        "wrong_extension",
+        "extension_search",
+        "declared_extensions",
+        "outside_the_paper",
+        "macro_name",
+    ],
+)
+def test_figure_targets_resolve_like_graphicx(graphics, files, ok):
+    document = ARTICLE % graphics
+
+    assert (check(document, document, files=files) == ()) is ok
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_an_edited_protected_region_is_rejected(name):
+    source = template(name)
+    literature = fill(
+        source,
+        Introduction="Adapters \\citep{Hu2022Lora} are cheap.",
+        **{"Related work": "Prior work \\citet{Hu2022Lora} is related."},
+    )
+    sections = fill(literature, **FILLED)
+
+    cases = [
+        (
+            "literature",
+            source,
+            fill(literature, Methodology="A method the writer was not asked for."),
+            "section",
+        ),
+        (
+            "sections",
+            literature,
+            sections.replace("Adapters \\citep", "Adapters, as shown by \\citep"),
+            "section",
+        ),
+        (
+            "sections",
+            literature.replace("My Title", "Sparse Adapters"),
+            sections.replace("My Title", "Dense Adapters"),
+            "preamble",
+        ),
+        (
+            "refinement",
+            sections,
+            sections.replace(
+                "\\begin{document}", "\\usepackage{fullpage}\n\\begin{document}"
+            ),
+            "preamble",
+        ),
+        (
+            "refinement",
+            sections,
+            sections.replace("\\bibliography{references}", "\\bibliography{missing}"),
+            "bibliography",
+        ),
+        (
+            "format",
+            sections,
+            sections.replace(
+                "\\begin{document}", "\\linespread{0.9}\n\\begin{document}"
+            ),
+            "preamble",
+        ),
+    ]
+    for stage, original, candidate, kind in cases:
+        assert ("protected", kind) in found(check(original, candidate, stage=stage)), (
+            stage,
+            kind,
+        )
+
+
+@pytest.mark.parametrize(
+    "body, kind",
+    [
+        ("Adapters help.\n\\bibliography{references}\n", "missing_document"),
+        (
+            "\\begin{figure*}\n\\caption{Loss.}\n\\end{figure}\n",
+            "environment_mismatch",
+        ),
+        ("\\textbf{Adapters help.\n", "unclosed_group"),
+        ("Adapters help.} More.\n", "extra_closing_brace"),
+        ("\\begin{itemize}\n\\item One.\n", "unclosed_environment"),
+    ],
+)
+def test_a_truncated_document_is_rejected(body, kind):
+    original = ARTICLE % "Adapters help."
+    candidate = (
+        "\\documentclass{article}\n\\begin{document}\n" + body
+        if kind == "missing_document"
+        else ARTICLE % body
+    )
+
+    assert ("structure", kind) in found(check(original, candidate))
+
+
+def test_an_end_of_document_inside_a_comment_does_not_count():
+    original = ARTICLE % "Adapters help."
+    candidate = "\\documentclass{article}\n\\begin{document}\nAdapters help.\n% \\end{document}\n"
+
+    assert found(check(original, candidate)) == [("structure", "missing_document")]
+
+
+def test_escaped_braces_and_percent_signs_are_not_structure():
+    document = ARTICLE % "Accuracy rose by 7\\% \\{ in braces \\} \\\\% a comment {"
+
+    assert check(document, document) == ()
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_each_writer_may_fill_what_its_prompt_asks_for(name):
+    source = template(name)
+    literature = fill(
+        source,
+        Introduction=(
+            "Adapters \\citep{Hu2022Lora} are cheap.\n"
+            "\\subsection{Contributions}\nWe mask weights."
+        ),
+        **{"Related work": "Prior work \\citet{Hu2022Lora} is related."},
+    )
+    sections = (
+        fill(
+            literature,
+            **{
+                key: value
+                for key, value in FILLED.items()
+                if key not in ("Introduction", "Related work")
+            },
+        )
+        .replace("My Title", "Sparse Adapters")
+        .replace("Ambitious AI Researcher", "Ada Baker", 1)
+        .replace(
+            "\\section{Conclusion}",
+            "\\section{Limitations}\nSmall data.\n\n\\section{Conclusion}",
+        )
+        .replace(
+            "\\end{document}",
+            "\\appendix\n\\section{Extra}\nMore tables.\n\\end{document}",
+        )
+    )
+
+    assert check(source, literature, stage="literature") == ()
+    assert check(literature, sections, stage="sections") == ()
+
+
+@pytest.mark.parametrize(
+    "package, allowed",
+    [("booktabs", True), ("multirow,booktabs", True), ("fullpage", False)],
+)
+def test_a_writer_may_add_a_package_for_its_tables_but_not_its_layout(package, allowed):
+    literature = fill(template("iclr2025"), Introduction="Adapters are cheap.")
+    sections = fill(
+        literature, **{"Experimental setup, results, and analysis": "\\toprule"}
+    ).replace("\\usepackage{url}", f"\\usepackage{{url}}\n\\usepackage{{{package}}}")
+
+    problems = check(literature, sections, stage="sections")
+
+    assert (problems == ()) is allowed
+    if not allowed:
+        assert found(problems) == [("protected", "preamble")]
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_refinement_may_rewrite_the_body_but_not_the_title(name):
+    paper = fill(template(name), **FILLED)
+    revised = paper.replace(
+        "Sparse adapters work.", "Sparse adapters work well."
+    ).replace(
+        "\\section{Conclusion}",
+        "\\section{Discussion}\nTrade-offs.\n\n\\section{Conclusion}",
+    )
+
+    assert check(paper, revised) == ()
+    assert found(check(paper, revised.replace("My Title", "A New Title"))) == [
+        ("protected", "preamble")
+    ]
+
+
+FORMAT_PAPER = ARTICLE % (
+    "Accuracy is 0.78 and the loss is -0.12, so A beats B \\citep{Good}.\n\n"
+    "\\begin{figure}[t]\n\\centering\n"
+    "\\includegraphics[width=\\linewidth]{figures/loss.png}\n"
+    "\\caption{Training loss.}\\label{fig:loss}\n\\end{figure}\n\n"
+    "Table~\\ref{tab:main} shows the results.\n\n"
+    "\\begin{table}[t]\n\\centering\n\\begin{tabular}{lcc}\n"
+    "Method & Acc & F1 \\\\\nBase & 0.71 & 0.65 \\\\\nOurs & 0.78 & 0.70 \\\\\n"
+    "\\end{tabular}\n\\caption{Main results.}\\label{tab:main}\n\\end{table}\n"
+    "Second paragraph."
+)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("[width=\\linewidth]", "[width=0.8\\linewidth]"),
+        (
+            "\\begin{tabular}{lcc}",
+            "\\resizebox{\\linewidth}{!}{\\begin{tabular}{l|cc}",
+        ),
+        ("\\begin{figure}[t]", "\\begin{figure*}[!htbp]"),
+        ("Second paragraph.", "\\vspace{-2mm}\n{\\small Second paragraph.}"),
+        (
+            "\\centering\n\\begin{tabular}",
+            "\\setlength{\\tabcolsep}{4pt}\n\\centering\n\\begin{tabular}",
+        ),
+        (
+            "Method & Acc & F1 \\\\\n",
+            "\\toprule\nMethod & Acc & F1 \\\\\n\\cmidrule(lr){2-3}\n",
+        ),
+    ],
+    ids=["width", "resizebox", "placement", "spacing", "tabcolsep", "table_rules"],
+)
+def test_a_layout_change_keeps_the_content(old, new):
+    candidate = FORMAT_PAPER.replace(old, new)
+    if "resizebox" in new:
+        candidate = candidate.replace("\\end{tabular}", "\\end{tabular}}")
+    if "figure*" in new:
+        candidate = candidate.replace("\\end{figure}", "\\end{figure*}")
+
+    assert (
+        check(FORMAT_PAPER, candidate, stage="format", files=["figures/loss.png"]) == ()
+    )
+
+
+def test_a_float_may_move_to_another_paragraph():
+    start = FORMAT_PAPER.index("\\begin{figure}")
+    end = FORMAT_PAPER.index("\\end{figure}") + len("\\end{figure}")
+    figure = FORMAT_PAPER[start:end]
+    moved = (FORMAT_PAPER[:start] + FORMAT_PAPER[end:]).replace(
+        "Second paragraph.", f"Second paragraph.\n{figure}"
+    )
+
+    assert check(FORMAT_PAPER, moved, stage="format", files=["figures/loss.png"]) == ()
+
+
+@pytest.mark.parametrize(
+    "old, new, kind",
+    [
+        ("Accuracy is 0.78", "Accuracy is 0.79", "main_tokens"),
+        ("loss is -0.12", "loss is 0.12", "main_tokens"),
+        ("A beats B", "B beats A", "main_tokens"),
+        ("\\citep{Good}", "\\citep{Hu2022Lora}", "main_tokens"),
+        ("Table~\\ref{tab:main}", "Table~\\ref{tab:other}", "main_tokens"),
+        ("Base & 0.71 & 0.65", "Base & 0.65 & 0.71", "float_tokens"),
+        ("\\label{fig:loss}", "\\label{fig:curve}", "float_tokens"),
+        ("figures/loss.png", "figures/other.png", "float_tokens"),
+        ("Training loss.", "Validation loss.", "float_tokens"),
+    ],
+)
+def test_a_format_change_that_alters_content_is_rejected(old, new, kind):
+    candidate = FORMAT_PAPER.replace(old, new)
+
+    problems = check(
+        FORMAT_PAPER,
+        candidate,
+        stage="format",
+        files=["figures/loss.png", "figures/other.png"],
+        keys=KEYS,
+    )
+
+    assert ("format_content", kind) in found(problems)
+
+
+def test_content_inside_a_resizebox_is_still_content():
+    wrapped = FORMAT_PAPER.replace(
+        "\\begin{tabular}{lcc}", "\\resizebox{\\linewidth}{!}{\\begin{tabular}{lcc}"
+    ).replace("\\end{tabular}", "\\end{tabular}}")
+
+    problems = check(
+        wrapped,
+        wrapped.replace("Ours & 0.78", "Ours & 0.88"),
+        stage="format",
+        files=["figures/loss.png"],
+    )
+
+    assert set(found(problems)) == {("format_content", "float_tokens")}
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize("stage", ["literature", "sections", "refinement", "format"])
+def test_any_cut_of_a_template_is_judged_without_raising(name, stage):
+    source = fill(template(name), **FILLED)
+    for size in range(0, len(source), max(len(source) // 200, 1)):
+        check(source, source[:size], stage=stage)
