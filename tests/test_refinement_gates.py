@@ -52,7 +52,10 @@ def refine(
         prompts.append("\n".join(part for part in parts if isinstance(part, str)))
         parse = kwargs.get("parse")
         if parse is llm.parse_json_and_latex:
-            return json.dumps({"json": {"plan": "revise"}, "latex": next(candidates)})
+            candidate = next(candidates)
+            if isinstance(candidate, str):
+                candidate = {"json": {"plan": "revise"}, "latex": candidate}
+            return json.dumps(candidate)
         if parse is llm.parse_json:
             return formatting_review
         reply = next(format_replies)
@@ -184,3 +187,20 @@ def test_a_format_candidate_that_only_changes_layout_is_accepted(
 
     assert agent.current_tex.strip() == tightened.strip()
     assert agent.format_worklogs["v1"]["outcome"] == "ACCEPTED_COMPILE_SUCCESS"
+
+
+def test_an_accepted_repair_logs_the_plan_that_came_with_it(
+    tmp_path, monkeypatch, fake_tex
+):
+    agent, _, _ = refine(
+        tmp_path,
+        monkeypatch,
+        [
+            {"json": {"plan": "first"}, "latex": UNKNOWN_KEY},
+            {"json": {"plan": "repaired"}, "latex": REVISED},
+        ],
+        [GOOD, BETTER],
+    )
+
+    assert agent.current_tex == REVISED
+    assert agent.worklogs["v1"]["agent_plan"] == {"plan": "repaired"}
