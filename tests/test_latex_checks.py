@@ -397,3 +397,83 @@ def test_any_cut_of_a_template_is_judged_without_raising(name, stage):
     source = fill(template(name), **FILLED)
     for size in range(0, len(source), max(len(source) // 200, 1)):
         check(source, source[:size], stage=stage)
+
+
+def test_a_format_change_inside_math_is_content():
+    paper = ARTICLE % "The error falls as $n^{12}$ and \\(x_{ij}\\)."
+
+    for old, new in [("n^{12}", "n^12"), ("x_{ij}", "x_ij")]:
+        problems = check(paper, paper.replace(old, new), stage="format")
+
+        assert found(problems) == [("format_content", "main_tokens")], old
+
+
+GRAPHICSPATH_PAPER = (
+    "\\documentclass{article}\n\\usepackage{graphicx}\n\\graphicspath{{figures/}}\n"
+    "\\begin{document}\nText.\n\\begin{figure}[t]\n\\includegraphics{loss}\n"
+    "\\caption{Loss.}\n\\end{figure}\n\\end{document}\n"
+)
+BOTH_LOSS_FILES = ["figures/loss.pdf", "loss.png"]
+
+
+@pytest.mark.parametrize(
+    "target, same_file",
+    [("figures/loss.pdf", True), ("loss.pdf", True), ("loss.png", False)],
+)
+def test_the_format_signature_resolves_figures_like_graphicx(target, same_file):
+    candidate = GRAPHICSPATH_PAPER.replace("{loss}", f"{{{target}}}")
+
+    problems = check(
+        GRAPHICSPATH_PAPER, candidate, stage="format", files=BOTH_LOSS_FILES
+    )
+
+    assert (problems == ()) is same_file
+
+
+@pytest.mark.parametrize("stage", ["sections", "refinement", "format"])
+def test_a_rewrite_may_add_a_table_package_but_not_change_an_existing_one(stage):
+    paper = fill(template("iclr2025"), **FILLED)
+
+    added = paper.replace(
+        "\\usepackage{url}", "\\usepackage{url}\n\\usepackage{booktabs}"
+    )
+    changed = paper.replace("\\usepackage{url}", "\\usepackage[hyphens]{url}")
+
+    assert check(paper, added, stage=stage) == ()
+    assert found(check(paper, changed, stage=stage)) == [("protected", "preamble")]
+
+
+def test_the_literature_writer_may_not_add_packages():
+    source = template("iclr2025")
+    literature = fill(source, Introduction="Adapters are cheap.").replace(
+        "\\usepackage{url}", "\\usepackage{url}\n\\usepackage{booktabs}"
+    )
+
+    assert ("protected", "preamble") in found(
+        check(source, literature, stage="literature")
+    )
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_a_writer_must_fill_the_sections_it_owns(name):
+    source = template(name)
+    literature = fill(source, **{"Related work": "Prior work is related."})
+    sections = fill(
+        fill(
+            source,
+            Introduction="Adapters are cheap.",
+            **{"Related work": "Prior work is related."},
+        ),
+        **{key: value for key, value in FILLED.items() if key != "Methodology"},
+    )
+
+    assert ("completeness", "unfilled") in found(
+        check(source, literature, stage="literature")
+    )
+    problems = check(
+        literature.replace("Introduction here.", "Adapters are cheap."),
+        sections,
+        stage="sections",
+    )
+    assert found(problems) == [("completeness", "unfilled")]
+    assert "Methodology" in problems[0].message
