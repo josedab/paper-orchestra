@@ -3,7 +3,7 @@ import copy
 import pytest
 from conftest import PLANNED_FIGURE, VALID_OUTLINE
 
-from methods.outline import Outline
+from methods.outline import Outline, collect_search_tasks
 from methods.prompts.outline_agent import outline_agent_system_prompt
 from utils import llm
 
@@ -80,6 +80,11 @@ def test_an_outline_the_pipeline_can_use_is_valid(outline):
             ((*FIRST_SUBSECTION, "citation_hints"), []),
         ),
         edited(
+            ((*INTRO, "search_directions"), ["  "]),
+            ((*RELATED, "subsections"), []),
+            ((*FIRST_SUBSECTION, "citation_hints"), [""]),
+        ),
+        edited(
             (
                 ("plotting_plan",),
                 [
@@ -109,6 +114,7 @@ def test_an_outline_the_pipeline_can_use_is_valid(outline):
         "bullet_not_text",
         "unknown_plot_type",
         "no_search_task",
+        "only_blank_search_entries",
         "figure_without_id",
         "blank_figure_id",
         "figure_ids_naming_one_file",
@@ -122,3 +128,15 @@ def test_an_outline_the_pipeline_cannot_use_is_rejected(outline):
 def test_keys_the_prompt_does_not_ask_for_are_dropped():
     outline = Outline.model_validate({**VALID_OUTLINE, "notes": "draft"})
     assert outline.model_dump() == VALID_OUTLINE
+
+
+def test_blank_search_entries_plan_no_search():
+    outline = edited(
+        ((*INTRO, "search_directions"), [" ", "parameter-efficient fine-tuning"]),
+        ((*RELATED, "subsections", 0, "limitation_search_queries"), [""]),
+        ((*FIRST_SUBSECTION, "citation_hints"), ["\t"]),
+    )
+    assert [task["focus"] for task in collect_search_tasks(outline)] == [
+        "parameter-efficient fine-tuning",
+        "2.1 Adapters Adapter tuning",
+    ]
