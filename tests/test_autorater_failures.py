@@ -753,3 +753,65 @@ def test_an_sxs_batch_summary_counts_its_failed_pairs(
     [results] = (tmp_path / "sxs").iterdir()
     stats = json.loads(results.read_text())["_summary_stats"]
     assert (stats["total_valid_evals"], stats.get("failed_evals")) == (1, 1)
+
+
+@pytest.mark.xfail(strict=True, reason="a resumed SxS batch trusts stored verdicts")
+@pytest.mark.parametrize(
+    "batch",
+    [
+        sxs_paper_quality.perform_sxs_paper_quality_batch,
+        sxs_lit_review_quality.perform_sxs_lit_review_batch,
+    ],
+    ids=["paper", "lit_review"],
+)
+@pytest.mark.parametrize(
+    "stored_round",
+    [
+        ERROR_REPLY,
+        json.dumps({"winner": "tie", "error": "No verdict: PDF extraction failed"}),
+    ],
+    ids=["error_object", "tie_with_an_error"],
+)
+@pytest.mark.parametrize(
+    "retry_reply, counts",
+    [(VERDICT, (1, 0)), (ERROR_REPLY, (0, 1))],
+    ids=["rated_again", "fails_again"],
+)
+def test_a_resumed_sxs_batch_retries_a_stored_pair_that_failed(
+    model, monkeypatch, tmp_path, batch, stored_round, retry_reply, counts
+):
+    monkeypatch.setattr(
+        sxs_lit_review_quality,
+        "load_paper",
+        lambda path, min_size: Path(path).read_text(),
+    )
+    write_pdfs(tmp_path, "ours/pair/paper.pdf", "theirs/pair/paper.pdf")
+
+    def run_batch():
+        batch(
+            str(tmp_path / "ours"),
+            str(tmp_path / "theirs"),
+            "paper.pdf",
+            "paper.pdf",
+            "ours",
+            "theirs",
+            output_folder=str(tmp_path / "sxs"),
+        )
+
+    model.replies = [VERDICT]
+    run_batch()
+    [results_path] = (tmp_path / "sxs").iterdir()
+    results = json.loads(results_path.read_text())
+    results["pair"]["run2"] = json.loads(stored_round)
+    results_path.write_text(json.dumps(results))
+    model.requests.clear()
+    model.replies = [retry_reply]
+
+    run_batch()
+
+    stats = json.loads(results_path.read_text())["_summary_stats"]
+    assert (
+        bool(model.requests),
+        stats["total_valid_evals"],
+        stats["failed_evals"],
+    ) == (True, *counts)
