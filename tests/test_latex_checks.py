@@ -982,3 +982,46 @@ def test_a_booktabs_rule_width_or_row_space_is_layout(name, old, new):
     original = with_layout(name, BOOKTABS)
 
     assert check(original, original.replace(old, new), stage="format") == ()
+
+
+MULTIROW = (
+    "\\begin{table}[t]\n\\begin{tabular}{lrr}\n"
+    "\\multirow{2}{*}{Test} & 2 & 5 \\\\\n & 7 & 9 \\\\\n"
+    "\\end{tabular}\n\\caption{Score change.}\n\\end{table}"
+)
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "new",
+    [
+        "\\multirow{2}{1.5cm}{Test}",
+        "\\multirow[t]{2}{*}{Test}",
+        "\\multirow{2}[2]{*}[-1ex]{Test}",
+    ],
+    ids=["width", "position", "struts_and_shift"],
+)
+def test_a_multirow_width_or_position_is_layout(name, new):
+    original = with_layout(name, MULTIROW)
+    changed = original.replace("\\multirow{2}{*}{Test}", new)
+
+    assert check(original, changed, stage="format") == ()
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "new",
+    [
+        "\\multirow{2}{*}{Other}",
+        "\\multirow{3}{*}{Test}",
+        "\\multirow[t]{2}{1.5cm}{Other}",
+    ],
+    ids=["text", "span", "text_with_layout"],
+)
+def test_a_multirow_row_span_and_text_are_content(name, new):
+    original = with_layout(name, MULTIROW)
+    changed = original.replace("\\multirow{2}{*}{Test}", new)
+
+    problems = check(original, changed, stage="format")
+
+    assert found(problems) == [("format_content", "float_tokens")] * 2
