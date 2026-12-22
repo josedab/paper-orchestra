@@ -117,7 +117,7 @@ def test_a_failed_review_never_accepts_a_revision(
     assert counts(agent) == {
         "reviews_failed": 1,
         "revisions_attempted": len(outcomes),
-        "revisions_rejected": 0,
+        "revisions_rejected": len(outcomes),
         "revisions_accepted": 0,
     }
 

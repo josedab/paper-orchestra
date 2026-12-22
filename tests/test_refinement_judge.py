@@ -195,6 +195,7 @@ def test_a_revision_not_preferred_in_both_orders_is_rejected(
     assert agent.worklogs["v1"]["outcome"] == "REJECTED_NOT_PREFERRED"
     assert seen.reviewed_by == [REVIEWER]
     assert agent.outcome.details["revisions_accepted"] == 0
+    assert agent.outcome.details["revisions_rejected"] == 1
 
 
 def test_one_tie_per_order_still_accepts_a_preferred_revision(tmp_path, monkeypatch):
@@ -222,6 +223,7 @@ def test_a_failed_judgment_rejects_the_revision(tmp_path, monkeypatch, reply):
     assert entry["judge"]["error"]
     assert seen.reviewed_by == [REVIEWER]
     assert agent.outcome.details["reviews_failed"] == 1
+    assert agent.outcome.details["revisions_rejected"] == 1
     assert agent.outcome.details["judge_verdicts"]["v1"]["outcome"] == (
         "REJECTED_JUDGE_FAILED"
     )
@@ -233,6 +235,7 @@ def test_a_failed_review_of_a_preferred_revision_rejects_it(tmp_path, monkeypatc
     assert agent.current_tex == DRAFT
     assert agent.worklogs["v1"]["outcome"] == "REJECTED_REVIEW_FAILED"
     assert agent.outcome.details["revisions_accepted"] == 0
+    assert agent.outcome.details["revisions_rejected"] == 1
 
 
 def test_a_failed_baseline_review_lets_no_revision_through(tmp_path, monkeypatch):
