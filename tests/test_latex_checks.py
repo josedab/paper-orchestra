@@ -639,3 +639,55 @@ def test_a_comment_that_joins_two_written_words_changes_the_section(name):
     assert ("protected", "section") in found(
         check(literature, joined, stage="sections")
     )
+
+
+def with_table(name, spec):
+    table = (
+        f"\\begin{{table}}[t]\n\\begin{{tabular}}{{{spec}}}\n"
+        "\\multicolumn{2}{c}{Accuracy} \\\\\nBase & 71 \\\\\nOurs & 78 \\\\\n"
+        "\\end{tabular}\n\\caption{Results.}\n\\end{table}"
+    )
+    return section_draft(name).replace("We mask most adapter weights.", table)
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "old, new",
+    [("lr@{\\%}", "lr"), ("lr", "l>{-}r"), ("l!{:}r", "l|r"), ("lr<{$\\star$}", "lr")],
+    ids=["suffix", "prefix", "separator", "after"],
+)
+def test_a_column_spec_that_prints_text_is_content(name, old, new):
+    problems = check(with_table(name, old), with_table(name, new), stage="format")
+
+    assert found(problems) == [("format_content", "float_tokens")] * 2
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("lr", "l|r"),
+        ("lp{2cm}", "lp{3cm}"),
+        ("lr", "*{1}{l}r"),
+        ("lr@{\\%}", "l|r@{\\%}"),
+    ],
+    ids=["rule", "width", "repeat", "rule_keeps_suffix"],
+)
+def test_a_presentational_column_change_keeps_the_content(name, old, new):
+    assert check(with_table(name, old), with_table(name, new), stage="format") == ()
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_argument_boundaries_of_text_commands_are_content(name):
+    paper = section_draft(name).replace(
+        "We mask most adapter weights.", "We use 10\\textsuperscript{12} tokens."
+    )
+
+    changed = paper.replace("\\textsuperscript{12}", "\\textsuperscript12")
+    assert found(check(paper, changed, stage="format")) == [
+        ("format_content", "main_tokens")
+    ]
+    multicolumn = with_table(name, "lr").replace(
+        "\\multicolumn{2}{c}", "\\multicolumn{2}{l}"
+    )
+    assert check(with_table(name, "lr"), multicolumn, stage="format") == ()
