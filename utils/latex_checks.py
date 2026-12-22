@@ -185,7 +185,8 @@ _UNLOCKED_PACKAGES = set(
     "amssymb amsthm amsfonts mathtools bm nicefrac algorithm algorithmic "
     "algpseudocode algorithm2e subcaption xcolor".split()
 )
-_USEPACKAGE = re.compile(r"\\usepackage\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
+_OPTIONLESS_PACKAGES = {"graphicx"}
+_USEPACKAGE = re.compile(r"\\usepackage\s*(\[[^\]]*\])?\s*\{([^{}]*)\}")
 _LEADING_LABELS = re.compile(r"^(?:\s*\\label\s*\{[^{}]*\})+")
 _CITE_COMMAND = re.compile(
     r"cite[a-z]*|nocite|shortcites?|(?:text|paren|auto|foot|smart|super)cite",
@@ -691,6 +692,13 @@ def _comparable_preamble(
     return "".join(parts)
 
 
+def _addable(usepackage: re.Match) -> bool:
+    packages = {name.strip() for name in usepackage.group(2).split(",")}
+    if usepackage.group(1):
+        return packages <= _UNLOCKED_PACKAGES
+    return packages <= _UNLOCKED_PACKAGES | _OPTIONLESS_PACKAGES
+
+
 def _locked_preamble(
     before: _Document, after: _Document, free=None, new_packages: bool = True
 ) -> list[Problem]:
@@ -704,9 +712,7 @@ def _locked_preamble(
         candidate = _USEPACKAGE.sub(
             lambda match: (
                 ""
-                if " ".join(match.group(0).split()) not in loaded
-                and {name.strip() for name in match.group(1).split(",")}
-                <= _UNLOCKED_PACKAGES
+                if " ".join(match.group(0).split()) not in loaded and _addable(match)
                 else match.group(0)
             ),
             candidate,
@@ -715,7 +721,8 @@ def _locked_preamble(
         return []
     allowed = (
         ", except that new \\usepackage lines may load "
-        + ", ".join(sorted(_UNLOCKED_PACKAGES))
+        + ", ".join(sorted(_UNLOCKED_PACKAGES | _OPTIONLESS_PACKAGES))
+        + ", and graphicx only without options"
         if new_packages
         else ""
     )
