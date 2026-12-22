@@ -187,6 +187,7 @@ _UNLOCKED_PACKAGES = set(
 )
 _OPTIONLESS_PACKAGES = {"graphicx"}
 _USEPACKAGE = re.compile(r"\\usepackage\s*(\[[^\]]*\])?\s*\{([^{}]*)\}")
+_LABEL = re.compile(r"\\label\s*\{([^{}]*)\}")
 _LEADING_LABELS = re.compile(r"^(?:\s*\\label\s*\{[^{}]*\})+")
 _CITE_COMMAND = re.compile(
     r"cite[a-z]*|nocite|shortcites?|(?:text|paren|auto|foot|smart|super)cite",
@@ -563,7 +564,8 @@ def _top_level_regions(
                 )
                 title = _braced_group(live, header)
                 if title is not None:
-                    sections.append((index, title.after, _normal(_inner(live, title))))
+                    printed = _LABEL.sub("", _unjoined(_inner(live, title)))
+                    sections.append((index, title.after, _normal(printed)))
                     index = title.after
                     continue
             index = after
@@ -932,27 +934,15 @@ def _sections_problems(before: _Document, after: _Document) -> list[Problem]:
             )
         )
     written = [after.fixed(section.start, section.end) for section in candidates]
-    cursor = 0
+    unused, required, cursor = list(candidates), [], 0
     for section in slots:
         if _is_empty(before, section.header_end, section.end):
-            if not any(
-                _same_slot(before, section, after, candidate)
-                for candidate in candidates
-            ):
-                labels = "".join(
-                    f" or its \\label{{{label}}}" for label in _labels(before, section)
-                )
-                problems.append(
-                    Problem(
-                        "completeness",
-                        "missing",
-                        f"section '{section.title}' from the input is missing; keep a section with that title{labels} and write it",
-                    )
-                )
+            required.append(section)
             continue
         text = before.fixed(section.start, section.end)
         if text in written[cursor:]:
             cursor = written.index(text, cursor) + 1
+            unused.remove(candidates[cursor - 1])
         else:
             problems.append(
                 Problem(
@@ -961,24 +951,59 @@ def _sections_problems(before: _Document, after: _Document) -> list[Problem]:
                     f"section '{section.title}' was already written, so it must stay exactly as in the input and in the same order",
                 )
             )
+    for section in _unpaired(before, required, after, unused):
+        labels = "".join(
+            f" or its \\label{{{label}}}" for label in sorted(_labels(before, section))
+        )
+        problems.append(
+            Problem(
+                "completeness",
+                "missing",
+                f"section '{section.title}' from the input is missing; keep a section with that title{labels} and write it",
+            )
+        )
     return problems + _locked_bibliography(before, after)
 
 
 def _labels(document: _Document, section: _Section) -> set[str]:
-    return {
-        _normal(label)
-        for label in re.findall(
-            r"\\label\s*\{([^{}]*)\}", document.live[section.header_end : section.end]
-        )
-    }
-
-
-def _same_slot(
-    before: _Document, old: _Section, after: _Document, new: _Section
-) -> bool:
-    return old.title.lower() == new.title.lower() or bool(
-        _labels(before, old) & _labels(after, new)
+    """The labels that name the section itself, in its heading or right after
+    it."""
+    heading = _unjoined(document.live[section.start : section.header_end])
+    leading = _LEADING_LABELS.match(
+        _unjoined(document.live[section.header_end : section.end])
     )
+    own = heading + (leading.group(0) if leading else "")
+    return {_normal(label) for label in _LABEL.findall(own)}
+
+
+def _unpaired(
+    before: _Document,
+    required: list[_Section],
+    after: _Document,
+    candidates: list[_Section],
+) -> list[_Section]:
+    """The required sections left once each is paired with a different
+    candidate. A candidate with the same title and label pairs first, then one
+    with the same label, then one with the same title."""
+
+    def titled(old: _Section, new: _Section) -> bool:
+        return old.title.lower() == new.title.lower()
+
+    def labelled(old: _Section, new: _Section) -> bool:
+        return bool(_labels(before, old) & _labels(after, new))
+
+    left, unused = list(required), list(candidates)
+    for same in (
+        lambda old, new: titled(old, new) and labelled(old, new),
+        labelled,
+        titled,
+    ):
+        for old in list(left):
+            new = next((new for new in unused if same(old, new)), None)
+            if new is not None:
+                left.remove(old)
+                unused.remove(new)
+    return left
 
 
 def _front(document: _Document) -> str:
