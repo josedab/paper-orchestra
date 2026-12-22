@@ -79,7 +79,7 @@ def refine(
     monkeypatch.setattr(
         content_refinement_agent,
         "compare_versions",
-        lambda first, second, log, model_name: "B" if first == DRAFT else "A",
+        lambda first, second, log, model_name: "B" if first == draft else "A",
     )
     work_dir = tmp_path / "work"
     work_dir.mkdir()
