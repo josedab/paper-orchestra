@@ -340,6 +340,14 @@ def test_a_typed_parse_skips_a_citation_marker_before_the_object(monkeypatch):
     assert len(provider.requests) == 1
 
 
+def test_a_typed_parse_picks_the_candidate_its_schema_accepts(monkeypatch):
+    provider = fake_provider(monkeypatch, replies=['See [1].\n{"title": "LoRA"}'])
+    assert llm.generate("gemini:m", "Find it.", parse=RootModel[dict]).root == {
+        "title": "LoRA"
+    }
+    assert len(provider.requests) == 1
+
+
 def test_a_typed_parse_tells_a_reply_without_json_from_json_null(monkeypatch):
     provider = fake_provider(monkeypatch, replies=["I can't help with that.", "null"])
     assert (
