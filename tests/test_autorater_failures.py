@@ -755,7 +755,6 @@ def test_an_sxs_batch_summary_counts_its_failed_pairs(
     assert (stats["total_valid_evals"], stats.get("failed_evals")) == (1, 1)
 
 
-@pytest.mark.xfail(strict=True, reason="a resumed SxS batch trusts stored verdicts")
 @pytest.mark.parametrize(
     "batch",
     [

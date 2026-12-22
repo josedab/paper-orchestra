@@ -29,9 +29,24 @@ def parse_reply(text: str) -> dict | None:
     return reply
 
 
+def is_verdict(reply) -> bool:
+    if not isinstance(reply, dict) or reports_failure(reply):
+        return False
+    winner = reply.get("winner")
+    return (
+        isinstance(winner, str) and winner.strip().lower().replace(" ", "_") in WINNERS
+    )
+
+
 def parse_verdict(text: str) -> dict | None:
-    verdict = parse_reply(text)
-    if verdict is None or not isinstance(verdict.get("winner"), str):
-        return None
-    winner = verdict["winner"].strip().lower().replace(" ", "_")
-    return verdict if winner in WINNERS else None
+    verdict = llm.parse_json(text)
+    return verdict if is_verdict(verdict) else None
+
+
+def is_rated_pair(result) -> bool:
+    return (
+        isinstance(result, dict)
+        and "category_5pt" in result
+        and is_verdict(result.get("run1"))
+        and is_verdict(result.get("run2"))
+    )
