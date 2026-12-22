@@ -12,8 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import posixpath
 import re
+from collections import Counter
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Literal
 
 Gate = Literal[
@@ -149,3 +152,957 @@ def bibtex_problems(blg: str) -> tuple[Problem, ...]:
 
 def _distinct(problems: list[Problem]) -> tuple[Problem, ...]:
     return tuple(dict.fromkeys(problems))
+
+
+Stage = Literal["literature", "sections", "refinement", "format"]
+
+_CONTROL_WORD = re.compile(r"\\([A-Za-z@]+)")
+_OPAQUE_ENVIRONMENTS = ("verbatim", "verbatim*", "lstlisting", "minted", "comment")
+_PLACEHOLDERS = {
+    "Abstract here.",
+    "Introduction here.",
+    "Related work here.",
+    "Methodology here.",
+    "Experimental setup, results, and analysis here.",
+    "Conclusion here.",
+}
+_TITLE_PLACEHOLDERS = {"", "My Title"}
+_AUTHOR_PLACEHOLDERS = {
+    "",
+    r"Ambitious AI Researcher\\ AI Research Institute\\ 123 AI Avenue, ML City\\ {\tt\small researcher@institute.ai}",
+    r"Ambitious AI Researcher\\ AI Research Institute\\ 123 AI Avenue, ML City\\ \texttt{researcher@institute.ai}",
+}
+_LITERATURE_SECTIONS = {"introduction", "related work", "related works"}
+# Packages a writer may add to typeset its tables, math, algorithms and
+# subfigures. The ICLR template does not load booktabs, yet the section prompt
+# asks for \toprule. Packages that change margins, fonts or spacing stay locked.
+_CONTENT_PACKAGES = set(
+    "booktabs multirow makecell tabularx threeparttable siunitx array amsmath "
+    "amssymb amsthm amsfonts mathtools bm nicefrac algorithm algorithmic "
+    "algpseudocode algorithm2e subcaption xcolor graphicx url".split()
+)
+_USEPACKAGE = re.compile(r"\\usepackage\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
+_LEADING_LABELS = re.compile(r"^(?:\s*\\label\s*\{[^{}]*\})+")
+_CITE_COMMAND = re.compile(
+    r"cite[a-z]*|nocite|shortcites?|(?:text|paren|auto|foot|smart|super)cite",
+    re.IGNORECASE,
+)
+_NOT_CITE_COMMANDS = {
+    "citetext",
+    "citestyle",
+    "citeindextrue",
+    "citeindexfalse",
+    "citeindextype",
+    "citenumfont",
+    "citeauthoryear",
+}
+_GRAPHICS_EXTENSIONS = (
+    ".pdf .png .jpg .mps .jpeg .jbig2 .jb2 .PDF .PNG .JPG .JPEG .JBIG2 .JB2".split()
+)
+_TAIL_COMMANDS = {"bibliography", "bibliographystyle", "printbibliography", "appendix"}
+_BIBLIOGRAPHY_COMMAND = re.compile(
+    r"\\(bibliographystyle|bibliography)\s*\{([^{}]*)\}|\\printbibliography\b"
+)
+
+
+def check_rewrite(
+    original: str,
+    candidate: str,
+    *,
+    stage: Stage,
+    citation_keys: frozenset[str],
+    files: frozenset[PurePosixPath],
+) -> tuple[Problem, ...]:
+    """Every independent reason to reject a stage's rewrite of `original`."""
+    after = _Document(candidate)
+    problems = [
+        *after.structure,
+        *_citation_problems(after, citation_keys),
+        *_figure_problems(after, files),
+    ]
+    before = _Document(original)
+    if not after.structure and not before.structure:
+        problems += _PROTECTED[stage](before, after)
+        if stage == "format":
+            problems += _content_problems(before, after, files)
+    return _distinct(problems)
+
+
+class _Document:
+    def __init__(self, text: str):
+        self.text = text
+        self.live = _mask(text)
+        begin = re.search(r"\\begin\s*\{document\}", self.live)
+        self.begin = begin.start() if begin else len(self.live)
+        self.body_start = begin.end() if begin else len(self.live)
+        end = re.compile(r"\\end\s*\{document\}").search(self.live, self.body_start)
+        self.end = end.start() if end else len(self.live)
+        self.live = self.live[: self.end]
+        self.structure = _structure_problems(self, begin is not None, end is not None)
+        self.sections, self.abstract, self.tail = _regions(self)
+
+    def line(self, position: int) -> int:
+        return self.text.count("\n", 0, position) + 1
+
+    def fixed(self, start: int, end: int) -> str:
+        return " ".join(self.live[start:end].split())
+
+    @property
+    def first_slot(self) -> int:
+        return min([self.tail] + [section.start for section in self.sections])
+
+
+@dataclass(frozen=True)
+class _Span:
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class _Section:
+    start: int
+    header_end: int
+    end: int
+    title: str
+
+
+def _blank(characters: list, start: int, end: int) -> None:
+    for index in range(start, end):
+        if characters[index] != "\n":
+            characters[index] = " "
+
+
+def _mask(text: str) -> str:
+    """Blank comments and verbatim payloads so every later scan sees live TeX
+    at the original offsets."""
+    characters = list(text)
+    index, length = 0, len(text)
+    while index < length:
+        character = text[index]
+        if character == "%":
+            end = text.find("\n", index)
+            end = length if end == -1 else end
+            _blank(characters, index, end)
+            index = end
+        elif character == "\\":
+            word = _CONTROL_WORD.match(text, index)
+            if word is None:
+                index += 2
+                continue
+            index = word.end()
+            if word.group(1) == "verb":
+                if index < length and text[index] == "*":
+                    index += 1
+                if index < length:
+                    end = text.find(text[index], index + 1)
+                    end = length if end == -1 else end
+                    _blank(characters, index + 1, end)
+                    index = end + 1
+            elif word.group(1) == "begin":
+                name = re.compile(r"\s*\{([^{}]*)\}").match(text, index)
+                if name and name.group(1) in _OPAQUE_ENVIRONMENTS:
+                    end = text.find(f"\\end{{{name.group(1)}}}", name.end())
+                    end = length if end == -1 else end
+                    _blank(characters, name.end(), end)
+                    index = end
+        else:
+            index += 1
+    return "".join(characters)
+
+
+def _group(text: str, index: int) -> tuple[int, int, int] | None:
+    """The balanced {...} at index, after whitespace: (inner start, inner end, after)."""
+    while index < len(text) and text[index] in " \t\n":
+        index += 1
+    if index >= len(text) or text[index] != "{":
+        return None
+    depth, position = 0, index
+    while position < len(text):
+        character = text[position]
+        if character == "\\":
+            position += 2
+            continue
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1, position, position + 1
+        position += 1
+    return None
+
+
+def _option(text: str, index: int) -> tuple[int, int, int] | None:
+    """The [...] at index, after whitespace, closed at brace depth 0."""
+    while index < len(text) and text[index] in " \t\n":
+        index += 1
+    if index >= len(text) or text[index] != "[":
+        return None
+    depth, position = 0, index + 1
+    while position < len(text):
+        character = text[position]
+        if character == "\\":
+            position += 2
+            continue
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+        elif character == "]" and depth == 0:
+            return index + 1, position, position + 1
+        position += 1
+    return None
+
+
+def _argument(text: str, index: int) -> tuple[int, int, int] | None:
+    """A mandatory argument: a {group}, a control sequence or one character."""
+    group = _group(text, index)
+    if group is not None:
+        return group
+    while index < len(text) and text[index] in " \t\n":
+        index += 1
+    if index >= len(text):
+        return None
+    word = _CONTROL_WORD.match(text, index)
+    end = word.end() if word else index + (2 if text[index] == "\\" else 1)
+    return index, end, end
+
+
+def _skip_options(text: str, index: int, most: int) -> int:
+    for _ in range(most):
+        option = _option(text, index)
+        if option is None:
+            break
+        index = option[2]
+    return index
+
+
+def _structure_problems(
+    document: "_Document", has_begin: bool, has_end: bool
+) -> list[Problem]:
+    if not has_begin or not has_end:
+        missing = "\\begin{document}" if not has_begin else "\\end{document}"
+        return [
+            Problem(
+                "structure",
+                "missing_document",
+                f"the document has no {missing}; it looks cut off, so return the complete document",
+            )
+        ]
+    live, problems, environments, braces = document.live, [], [], []
+    index = 0
+    while index < len(live):
+        character = live[index]
+        if character == "\\":
+            word = _CONTROL_WORD.match(live, index)
+            if word is None:
+                index += 2
+                continue
+            name = re.compile(r"\s*\{([^{}]*)\}").match(live, word.end())
+            if word.group(1) in ("begin", "end") and name and index > document.begin:
+                environment = name.group(1)
+                if environment == "document":
+                    pass
+                elif word.group(1) == "begin":
+                    environments.append((environment, index))
+                elif not environments:
+                    problems.append(
+                        Problem(
+                            "structure",
+                            "environment_mismatch",
+                            f"\\end{{{environment}}} on line {document.line(index)} has no matching \\begin",
+                        )
+                    )
+                else:
+                    opened, at = environments.pop()
+                    if opened != environment:
+                        problems.append(
+                            Problem(
+                                "structure",
+                                "environment_mismatch",
+                                f"\\begin{{{opened}}} on line {document.line(at)} is ended by \\end{{{environment}}} on line {document.line(index)}",
+                            )
+                        )
+                index = name.end()
+                continue
+            index = word.end()
+            continue
+        if character == "{":
+            braces.append(index)
+        elif character == "}":
+            if braces:
+                braces.pop()
+            else:
+                problems.append(
+                    Problem(
+                        "structure",
+                        "extra_closing_brace",
+                        f"the }} on line {document.line(index)} closes no group",
+                    )
+                )
+        index += 1
+    for environment, at in environments:
+        problems.append(
+            Problem(
+                "structure",
+                "unclosed_environment",
+                f"\\begin{{{environment}}} on line {document.line(at)} is never ended",
+            )
+        )
+    if braces:
+        problems.append(
+            Problem(
+                "structure",
+                "unclosed_group",
+                f"{len(braces)} {{ group(s) are still open at \\end{{document}}, the first on line {document.line(braces[0])}",
+            )
+        )
+    return problems
+
+
+def _regions(document: "_Document"):
+    """Document-level sections, the abstract interior and the tail start."""
+    live, sections, abstract, tails = document.live, [], None, []
+    braces, depth, index = [], 0, document.body_start
+    abstract_start = None
+    while index < len(live):
+        character = live[index]
+        if character == "\\":
+            word = _CONTROL_WORD.match(live, index)
+            if word is None:
+                index += 2
+                continue
+            name, after = word.group(1), word.end()
+            if name in ("begin", "end"):
+                environment = re.compile(r"\s*\{([^{}]*)\}").match(live, after)
+                if environment is not None:
+                    label = environment.group(1)
+                    if name == "begin":
+                        if depth == 0 and not braces and label == "abstract":
+                            abstract_start = environment.end()
+                        if depth == 0 and label == "thebibliography":
+                            tails.append(braces[0] if braces else index)
+                        depth += 1
+                    else:
+                        depth = max(depth - 1, 0)
+                        if (
+                            depth == 0
+                            and label == "abstract"
+                            and abstract_start is not None
+                        ):
+                            abstract = _Span(abstract_start, index)
+                            abstract_start = None
+                    index = environment.end()
+                    continue
+            elif depth == 0 and name in _TAIL_COMMANDS:
+                tails.append(braces[0] if braces else index)
+            elif depth == 0 and not braces and name == "section":
+                header = _skip_options(
+                    live, after + (live[after : after + 1] == "*"), 1
+                )
+                title = _group(live, header)
+                if title is not None:
+                    sections.append(
+                        (index, title[2], " ".join(live[title[0] : title[1]].split()))
+                    )
+                    index = title[2]
+                    continue
+            index = after
+            continue
+        if character == "{":
+            braces.append(index)
+        elif character == "}" and braces:
+            braces.pop()
+        index += 1
+    tail = min(tails, default=len(live))
+    sections = [section for section in sections if section[0] < tail]
+    ends = [start for start, _, _ in sections[1:]] + [tail]
+    return (
+        [
+            _Section(start, header_end, end, title)
+            for (start, header_end, title), end in zip(sections, ends)
+        ],
+        abstract,
+        tail,
+    )
+
+
+def _citations(live: str):
+    """(command, key) for every key of every cite-family command."""
+    for word in _CONTROL_WORD.finditer(live):
+        name = word.group(1)
+        if not _CITE_COMMAND.fullmatch(name) or name.lower() in _NOT_CITE_COMMANDS:
+            continue
+        index = word.end() + (live[word.end() : word.end() + 1] == "*")
+        keys = _group(live, _skip_options(live, index, 2))
+        if keys is None:
+            continue
+        for key in live[keys[0] : keys[1]].split(","):
+            if key.strip():
+                yield name, key.strip()
+
+
+def _citation_problems(document: _Document, citation_keys: frozenset[str]):
+    unknown = {}
+    for name, key in _citations(document.live):
+        if key not in citation_keys and not (name == "nocite" and key == "*"):
+            unknown.setdefault(key, name)
+    return [
+        Problem(
+            "citations",
+            "unknown_citation",
+            f"\\{name} cites `{key}`, which is not a key in citation_map.json",
+        )
+        for key, name in unknown.items()
+    ]
+
+
+def _declarations(live: str, command: str):
+    """(position, argument) for each live \\command{...} in document order."""
+    for word in _CONTROL_WORD.finditer(live):
+        if word.group(1) == command:
+            argument = _group(live, word.end())
+            if argument is not None:
+                yield word.start(), live[argument[0] : argument[1]]
+
+
+def _graphics(live: str):
+    """(position, target, prefixes, extensions) for every \\includegraphics."""
+    paths = list(_declarations(live, "graphicspath"))
+    extensions = list(_declarations(live, "DeclareGraphicsExtensions"))
+    for word in _CONTROL_WORD.finditer(live):
+        if word.group(1) != "includegraphics":
+            continue
+        index = word.end() + (live[word.end() : word.end() + 1] == "*")
+        target = _group(live, _skip_options(live, index, 1))
+        if target is None:
+            continue
+        declared = [argument for at, argument in paths if at < word.start()]
+        prefixes = re.findall(r"\{([^{}]*)\}", declared[-1]) if declared else []
+        chosen = [argument for at, argument in extensions if at < word.start()]
+        yield (
+            word.start(),
+            live[target[0] : target[1]].strip().strip('"'),
+            prefixes,
+            (
+                [ext.strip() for ext in chosen[-1].split(",") if ext.strip()]
+                if chosen
+                else _GRAPHICS_EXTENSIONS
+            ),
+        )
+
+
+def _resolve(target, prefixes, extensions, files) -> tuple[str | None, str]:
+    """The existing relative path graphicx would load, or why there is none."""
+    if "\\" in target or "#" in target:
+        return None, "its file name is built from a macro"
+    if target.startswith("/"):
+        return None, "it is an absolute path"
+    names = {path.as_posix() for path in files}
+    for prefix in ["", *prefixes]:
+        joined = posixpath.normpath(posixpath.join(prefix, target))
+        if joined == ".." or joined.startswith("../"):
+            return None, "it points outside the paper directory"
+        for name in [joined, *(joined + extension for extension in extensions)]:
+            if name in names:
+                return name, ""
+    searched = ", ".join(repr(prefix) for prefix in ["", *prefixes])
+    return None, f"no such file in {searched}"
+
+
+def _figure_problems(document: _Document, files: frozenset[PurePosixPath]):
+    problems = []
+    for position, target, prefixes, extensions in _graphics(document.live):
+        found, why = _resolve(target, prefixes, extensions, files)
+        if found is None:
+            problems.append(
+                Problem(
+                    "figures",
+                    "missing_figure",
+                    f"\\includegraphics{{{target}}} on line {document.line(position)} names no existing file: {why}",
+                )
+            )
+    return problems
+
+
+def _bibliography(document: _Document) -> list[str]:
+    return [
+        " ".join(match.group(0).split())
+        for match in _BIBLIOGRAPHY_COMMAND.finditer(document.live, document.body_start)
+    ]
+
+
+def _is_empty(document: _Document, start: int, end: int) -> bool:
+    body = _LEADING_LABELS.sub("", document.live[start:end])
+    return " ".join(body.split()) in _PLACEHOLDERS | {""}
+
+
+def _metadata(document: _Document, command: str) -> tuple[int, int, int, int] | None:
+    """(command start, value start, value end, command end) of a top-level
+    \\title or \\author in the preamble."""
+    preamble, depth = document.live[: document.begin], 0
+    for word in _CONTROL_WORD.finditer(preamble):
+        depth = preamble.count("{", 0, word.start()) - preamble.count(
+            "}", 0, word.start()
+        )
+        if word.group(1) == command and depth == 0:
+            value = _group(preamble, _skip_options(preamble, word.end(), 1))
+            if value is not None:
+                return word.start(), value[0], value[1], value[2]
+    return None
+
+
+def _preamble(document: _Document, free: dict[str, str]) -> str:
+    """The preamble with the value of each command in `free` replaced by a
+    placeholder, or the whole command dropped when free[command] == "drop"."""
+    spans = []
+    for command, how in free.items():
+        found = _metadata(document, command)
+        if found is not None:
+            spans.append(
+                (found[0], found[3], "")
+                if how == "drop"
+                else (found[1], found[2], f"<{command}>")
+            )
+    text, cursor, parts = document.live[: document.begin], 0, []
+    for start, end, replacement in sorted(spans):
+        parts += [text[cursor:start], replacement]
+        cursor = end
+    parts.append(text[cursor:])
+    preamble = _USEPACKAGE.sub(
+        lambda match: (
+            ""
+            if {name.strip() for name in match.group(1).split(",")} <= _CONTENT_PACKAGES
+            else match.group(0)
+        ),
+        "".join(parts),
+    )
+    return " ".join(preamble.split())
+
+
+def _locked_preamble(before: _Document, after: _Document, free=None) -> list[Problem]:
+    free = free or {}
+    if _preamble(before, free) == _preamble(after, free):
+        return []
+    return [
+        Problem(
+            "protected",
+            "preamble",
+            "the preamble (everything before \\begin{document}) must stay exactly as in the input",
+        )
+    ]
+
+
+def _locked_bibliography(before: _Document, after: _Document) -> list[Problem]:
+    if _bibliography(before) == _bibliography(after):
+        return []
+    return [
+        Problem(
+            "protected",
+            "bibliography",
+            f"the bibliography commands must stay {' '.join(_bibliography(before)) or 'absent'}, not {' '.join(_bibliography(after)) or 'removed'}",
+        )
+    ]
+
+
+def _literature_problems(before: _Document, after: _Document) -> list[Problem]:
+    problems = _locked_preamble(before, after)
+    if before.fixed(before.body_start, before.first_slot) != after.fixed(
+        after.body_start, after.first_slot
+    ):
+        problems.append(
+            Problem(
+                "protected",
+                "front",
+                "the text between \\begin{document} and the first section, including the abstract, must stay exactly as in the input",
+            )
+        )
+    titles = [section.title for section in before.sections]
+    if titles != [section.title for section in after.sections]:
+        problems.append(
+            Problem(
+                "protected",
+                "skeleton",
+                f"the sections must stay {titles} in this order, not {[section.title for section in after.sections]}",
+            )
+        )
+    else:
+        for old, new in zip(before.sections, after.sections):
+            if old.title.lower() in _LITERATURE_SECTIONS:
+                labels = _LEADING_LABELS.match(before.live[old.header_end : old.end])
+                kept = labels is None or " ".join(
+                    after.live[new.header_end : new.end].split()
+                ).startswith(" ".join(labels.group(0).split()))
+                same = kept and before.fixed(old.start, old.header_end) == after.fixed(
+                    new.start, new.header_end
+                )
+            else:
+                same = before.fixed(old.start, old.end) == after.fixed(
+                    new.start, new.end
+                )
+            if not same:
+                problems.append(
+                    Problem(
+                        "protected",
+                        "section",
+                        f"section '{old.title}' must stay exactly as in the input",
+                    )
+                )
+    if before.fixed(before.tail, before.end) != after.fixed(after.tail, after.end):
+        problems.append(
+            Problem(
+                "protected",
+                "tail",
+                "the bibliography and everything after it must stay exactly as in the input",
+            )
+        )
+    return problems
+
+
+def _sections_problems(before: _Document, after: _Document) -> list[Problem]:
+    free = {}
+    for command, placeholders in (
+        ("title", _TITLE_PLACEHOLDERS),
+        ("author", _AUTHOR_PLACEHOLDERS),
+    ):
+        found = _metadata(before, command)
+        if found is None:
+            free[command] = "drop"
+        elif " ".join(before.live[found[1] : found[2]].split()) in placeholders:
+            free[command] = "value"
+    problems = _locked_preamble(before, after, free)
+    if before.abstract is not None and not _is_empty(
+        before, before.abstract.start, before.abstract.end
+    ):
+        abstract = after.abstract and after.fixed(
+            after.abstract.start, after.abstract.end
+        )
+        if abstract != before.fixed(before.abstract.start, before.abstract.end):
+            problems.append(
+                Problem(
+                    "protected",
+                    "abstract",
+                    "the abstract was already written, so it must stay exactly as in the input",
+                )
+            )
+    if _front(before) != _front(after):
+        problems.append(
+            Problem(
+                "protected",
+                "front",
+                "the text between \\begin{document} and the first section, such as \\maketitle, must stay as in the input",
+            )
+        )
+    written = [after.fixed(section.start, section.end) for section in after.sections]
+    cursor = 0
+    for section in before.sections:
+        if _is_empty(before, section.header_end, section.end):
+            continue
+        text = before.fixed(section.start, section.end)
+        if text in written[cursor:]:
+            cursor = written.index(text, cursor) + 1
+        else:
+            problems.append(
+                Problem(
+                    "protected",
+                    "section",
+                    f"section '{section.title}' was already written, so it must stay exactly as in the input and in the same order",
+                )
+            )
+    return problems + _locked_bibliography(before, after)
+
+
+def _front(document: _Document) -> str:
+    end, abstract = document.first_slot, document.abstract
+    if abstract is None or abstract.start >= end:
+        return document.fixed(document.body_start, end)
+    return " ".join(
+        [
+            document.fixed(document.body_start, abstract.start),
+            "<abstract>",
+            document.fixed(abstract.end, end),
+        ]
+    )
+
+
+def _refinement_problems(before: _Document, after: _Document) -> list[Problem]:
+    return _locked_preamble(before, after) + _locked_bibliography(before, after)
+
+
+def _format_problems(before: _Document, after: _Document) -> list[Problem]:
+    return _locked_preamble(before, after)
+
+
+_PROTECTED = {
+    "literature": _literature_problems,
+    "sections": _sections_problems,
+    "refinement": _refinement_problems,
+    "format": _format_problems,
+}
+
+
+_TOKEN = re.compile(
+    r"(?P<num>(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)|(?P<word>[^\W\d_]\w*)|(?P<sym>\S)"
+)
+_FLOATS = {"figure", "figure*", "table", "table*"}
+_WRAPPER_ENVIRONMENTS = {"center", "flushleft", "flushright"}
+_TABLE_OPERANDS = {
+    "tabular": "om",
+    "tabular*": "mom",
+    "tabularx": "mm",
+    "tabulary": "mm",
+    "longtable": "om",
+    "array": "om",
+}
+_BOX_OPERANDS = {"minipage": "ooom", "subfigure": "om", "subtable": "om"}
+_ROW_ENVIRONMENTS = (
+    set(_TABLE_OPERANDS)
+    | {
+        f"{name}{star}"
+        for name in ("align", "eqnarray", "gather", "multline", "alignat", "flalign")
+        for star in ("", "*")
+    }
+    | {"split", "cases", "matrix", "pmatrix", "bmatrix", "vmatrix", "Bmatrix"}
+)
+_LAYOUT_COMMANDS = set(
+    "centering raggedright raggedleft noindent newpage clearpage smallskip medskip "
+    "bigskip hfill vfill quad qquad tiny scriptsize footnotesize small normalsize "
+    "large Large LARGE huge Huge FloatBarrier toprule midrule bottomrule hline".split()
+)
+_LAYOUT_SYMBOLS = {"\\,", "\\!", "\\:", "\\;"}
+_WRAPPERS = set("textbf textit emph textrm textsf texttt textsc underline".split())
+_LAYOUT_OPERANDS = {
+    "vspace": "*m",
+    "hspace": "*m",
+    "addvspace": "m",
+    "enlargethispage": "*m",
+    "linespread": "m",
+    "resizebox": "*mm",
+    "scalebox": "mo",
+    "rotatebox": "om",
+    "raisebox": "moo",
+    "makebox": "oo",
+    "pagebreak": "o",
+    "nopagebreak": "o",
+    "linebreak": "o",
+    "nolinebreak": "o",
+    "cline": "m",
+}
+_LAYOUT_LENGTHS = set(
+    "tabcolsep arraycolsep textfloatsep dbltextfloatsep floatsep dblfloatsep "
+    "intextsep abovecaptionskip belowcaptionskip parskip itemsep topsep".split()
+)
+_DIMENSION = re.compile(
+    r"\s*(?:-?(?:\d+\.?\d*|\.\d+)\s*(?:pt|mm|cm|in|ex|em|bp|pc|dd|cc|sp|mu)|\\[A-Za-z@]+)"
+    r"(?:\s*(?:plus|minus)\s*-?(?:\d+\.?\d*|\.\d+)\s*(?:fill+|pt|mm|cm|in|ex|em))*"
+)
+_SIZING_KEYS = {
+    "width",
+    "height",
+    "totalheight",
+    "scale",
+    "keepaspectratio",
+    "angle",
+    "origin",
+}
+_REFERENCE_COMMANDS = {
+    "label",
+    "ref",
+    "eqref",
+    "pageref",
+    "autoref",
+    "cref",
+    "Cref",
+    "nameref",
+    "vref",
+}
+
+
+def _skip(text: str, index: int, operands: str) -> int:
+    for operand in operands:
+        if operand == "*":
+            index += text[index : index + 1] == "*"
+        elif operand == "o":
+            index = _skip_options(text, index, 1)
+        else:
+            argument = _argument(text, index)
+            index = index if argument is None else argument[2]
+    return index
+
+
+def _environment_end(text: str, name: str, index: int) -> tuple[int, int]:
+    """(start, end) of the \\end{name} that closes the environment opened before index."""
+    pattern = re.compile(r"\\(begin|end)\s*\{" + re.escape(name) + r"\}")
+    depth = 1
+    for match in pattern.finditer(text, index):
+        depth += 1 if match.group(1) == "begin" else -1
+        if depth == 0:
+            return match.start(), match.end()
+    return len(text), len(text)
+
+
+def _content(text: str, files, detach: bool):
+    """Ordered content tokens of `text` and, when detach is set, the multiset of
+    outermost floats, each as (kind, tokens)."""
+    tokens, floats, rows, index = [], Counter(), [], 0
+    graphics = {position: found for position, *found in _graphics(text)}
+    while index < len(text):
+        character = text[index]
+        if character.isspace() or character in "~{}":
+            index += 1
+            continue
+        if character != "\\":
+            match = _TOKEN.match(text, index)
+            tokens.append((match.lastgroup, match.group(0)))
+            index = match.end()
+            continue
+        word = _CONTROL_WORD.match(text, index)
+        if word is None:
+            symbol, index = text[index : index + 2], index + 2
+            if symbol == "\\\\":
+                index = _skip_options(text, index + (text[index : index + 1] == "*"), 1)
+                if rows:
+                    tokens.append(("sym", symbol))
+            elif symbol not in _LAYOUT_SYMBOLS:
+                tokens.append(("sym", symbol))
+            continue
+        name, index = word.group(1), word.end()
+        if name in ("begin", "end"):
+            environment = re.compile(r"\s*\{([^{}]*)\}").match(text, index)
+            if environment is None:
+                tokens.append(("cmd", name))
+                continue
+            label, index = environment.group(1), environment.end()
+            if name == "begin" and detach and label in _FLOATS:
+                start = _skip_options(text, index, 1)
+                end, index = _environment_end(text, label, start)
+                inner, _ = _content(text[start:end], files, detach=False)
+                floats[(label.rstrip("*"), tuple(inner))] += 1
+            elif label in _WRAPPER_ENVIRONMENTS or label in _FLOATS:
+                continue
+            elif label in _TABLE_OPERANDS:
+                if name == "begin":
+                    index = _skip(text, index, _TABLE_OPERANDS[label])
+                    rows.append(label)
+                elif rows:
+                    rows.pop()
+            else:
+                tokens.append((name, label))
+                if name == "begin":
+                    index = _skip(text, index, _BOX_OPERANDS.get(label, ""))
+                    if label in _ROW_ENVIRONMENTS:
+                        rows.append(label)
+                elif label in _ROW_ENVIRONMENTS and rows:
+                    rows.pop()
+        elif name in _LAYOUT_COMMANDS or name in _WRAPPERS:
+            continue
+        elif name in _LAYOUT_OPERANDS:
+            index = _skip(text, index, _LAYOUT_OPERANDS[name])
+        elif name == "cmidrule":
+            index = _skip_options(text, index, 1)
+            trim = re.compile(r"\s*\([^)]*\)").match(text, index)
+            index = _skip(text, trim.end() if trim else index, "m")
+        elif name in ("vskip", "hskip", "kern"):
+            dimension = _DIMENSION.match(text, index)
+            index = dimension.end() if dimension else index
+        elif name in ("setlength", "addtolength", "renewcommand"):
+            first = _argument(text, index)
+            length = first and text[first[0] : first[1]].strip().lstrip("\\")
+            if first and (
+                length in _LAYOUT_LENGTHS
+                if name != "renewcommand"
+                else length == "arraystretch"
+            ):
+                index = _skip(text, first[2], "m")
+            else:
+                tokens.append(("cmd", name))
+        elif name == "includegraphics":
+            index += text[index : index + 1] == "*"
+            options = _option(text, index)
+            if options is not None:
+                for option in text[options[0] : options[1]].split(","):
+                    if option.split("=")[0].strip() not in _SIZING_KEYS | {""}:
+                        tokens.append(("option", " ".join(option.split())))
+                index = options[2]
+            target = _group(text, index)
+            if target is not None:
+                found = graphics.get(word.start())
+                path = found and _resolve(found[0], found[1], found[2], files)[0]
+                tokens.append(("file", path or text[target[0] : target[1]].strip()))
+                index = target[2]
+        elif _CITE_COMMAND.fullmatch(name) and name.lower() not in _NOT_CITE_COMMANDS:
+            tokens.append(("cmd", name))
+            if text[index : index + 1] == "*":
+                tokens.append(("sym", "*"))
+                index += 1
+            for _ in range(2):
+                option = _option(text, index)
+                if option is None:
+                    break
+                tokens += _content(text[option[0] : option[1]], files, detach=False)[0]
+                index = option[2]
+            keys = _group(text, index)
+            if keys is not None:
+                tokens += [
+                    ("key", key.strip())
+                    for key in text[keys[0] : keys[1]].split(",")
+                    if key.strip()
+                ]
+                index = keys[2]
+        elif name in _REFERENCE_COMMANDS:
+            tokens.append(("cmd", name))
+            if text[index : index + 1] == "*":
+                tokens.append(("sym", "*"))
+                index += 1
+            key = _group(text, index)
+            if key is not None:
+                tokens.append(("key", " ".join(text[key[0] : key[1]].split())))
+                index = key[2]
+        else:
+            tokens.append(("cmd", name))
+    return tokens, floats
+
+
+def _float_name(kind: str, tokens: tuple) -> str:
+    for current, following in zip(tokens, tokens[1:]):
+        if current == ("cmd", "label") and following[0] == "key":
+            return f"the {kind} labelled {following[1]}"
+    return f"a {kind} without a label"
+
+
+def _content_problems(before: _Document, after: _Document, files) -> list[Problem]:
+    old, old_floats = _content(before.live[before.body_start :], files, detach=True)
+    new, new_floats = _content(after.live[after.body_start :], files, detach=True)
+    problems = []
+    if old != new:
+        at = next(
+            (index for index, pair in enumerate(zip(old, new)) if pair[0] != pair[1]),
+            min(len(old), len(new)),
+        )
+        context = " ".join(token for _, token in old[max(at - 6, 0) : at])
+        expected = old[at][1] if at < len(old) else "the end of the text"
+        found = new[at][1] if at < len(new) else "the end of the text"
+        problems.append(
+            Problem(
+                "format_content",
+                "main_tokens",
+                f"the text after '{context}' must read '{expected}' as in the input, not '{found}'; a formatting fix may change only layout",
+            )
+        )
+    for kind, tokens in (old_floats - new_floats).elements():
+        problems.append(
+            Problem(
+                "format_content",
+                "float_tokens",
+                f"{_float_name(kind, tokens)} changed or is missing; a formatting fix may move or resize a float but not change its content",
+            )
+        )
+    for kind, tokens in (new_floats - old_floats).elements():
+        problems.append(
+            Problem(
+                "format_content",
+                "float_tokens",
+                f"{_float_name(kind, tokens)} does not match any {kind} in the input",
+            )
+        )
+    return problems
