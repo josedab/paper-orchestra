@@ -80,6 +80,6 @@ You MUST return your response in two distinct code blocks in this exact order:
 
 ### IMPORTANT NOTES
 - Completeness: Always provide the FULL LaTeX code. Do not return diffs or partial snippets.
-- Responsiveness: Every question in the reviewer_feedback must be addressed by improving the presentation, EXCEPT for questions asking for new experiments or data not in `experimental_log.md` (which should be ignored). Never explicitly state a limitation.
+- Responsiveness: Every question in the reviewer_feedback must be addressed by improving the presentation, EXCEPT for questions asking for new experiments or data not in `experimental_log.md` (which should be ignored). Do not remove or soften a limitation the paper already states to satisfy the reviewer.
 - Safety: Do not remove the \\documentclass or essential preamble.
 """ + "\n" + UNIVERSAL_NO_LEAKAGE_PROMPT
