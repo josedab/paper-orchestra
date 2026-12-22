@@ -159,6 +159,10 @@ def test_parse_json_rejects_a_string_that_decodes_to_a_control_character(reply):
     assert llm.parse_json(reply) is None
 
 
+def test_parse_json_never_salvages_part_of_a_rejected_reply():
+    assert llm.parse_json('[{"winner": "paper_1"}, "bad\\u0007"]') is None
+
+
 @pytest.mark.parametrize(
     "response, latex",
     [

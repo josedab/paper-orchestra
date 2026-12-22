@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from utils import llm
 from utils.llm import _core
@@ -328,6 +328,20 @@ def test_a_reply_that_does_not_match_the_model_is_sent_again(monkeypatch):
         title="LoRA", year=2021
     )
     assert len(provider.requests) == 2
+
+
+def test_a_typed_parse_tells_a_reply_without_json_from_json_null(monkeypatch):
+    provider = fake_provider(monkeypatch, replies=["I can't help with that.", "null"])
+    assert (
+        llm.generate("gemini:m", "Find it.", parse=RootModel[dict | None]).root is None
+    )
+    assert len(provider.requests) == 2
+
+
+def test_a_typed_parse_reads_a_bare_json_value(monkeypatch):
+    provider = fake_provider(monkeypatch, replies=["42"])
+    assert llm.generate("gemini:m", "Count them.", parse=RootModel[int]).root == 42
+    assert len(provider.requests) == 1
 
 
 def test_a_schema_goes_only_to_a_provider_that_can_constrain_the_reply(monkeypatch):
