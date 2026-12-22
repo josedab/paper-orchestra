@@ -1,44 +1,50 @@
 import json
 import re
 
-_STRING_OR_TRAILING_COMMA = re.compile(r'"(?:[^"\\]|\\.)*"|,(?=\s*[\]}])', re.DOTALL)
-_WORD = re.compile(r"[A-Za-z]+")
-_NEWLINE_LATEX_WORDS = frozenset(
-    "nabla natural neg neq newcommand newenvironment newlength newline newpage "
-    "nexists ngeq nicefrac nleq nmid nocite noindent nolimits nonumber norm "
-    "normalsize not notag notin nu null".split()
-)
-_ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.DOTALL)
-_JSON_ESCAPE_LETTERS = "bfnrt"
+_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|,(?=\s*[\]}])', re.DOTALL)
+_ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|[A-Za-z]+|.)", re.DOTALL)
+_UNICODE = re.compile(r"u[0-9a-fA-F]{4}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_NEWLINE_MACROS = frozenset("""
+    nabla nat natexlab natural ncong nearrow neg neq new newblock newcommand
+    newenvironment newlength newline newpage newterm newtheorem nexists ngeq
+    ngeqslant ngtr nicefrac nleftarrow nleftrightarrow nleq nleqslant nless nmid
+    nobreak nocite noindent nolimits nolinebreak nonumber nopagebreak norm
+    normalfont normalsize normlone normlp normltwo normlzero normmax not notag
+    notin nouppercase nparallel nprec npreceq nrightarrow nsim nsubseteq nsucc
+    nsucceq nsupseteq ntriangleleft ntriangleright nu null numberwithin nvdash
+    nwarrow nLeftarrow nLeftrightarrow nRightarrow nVdash nvDash nVDash
+    """.split())
 
 
-def _keep_latex(match: re.Match) -> str:
-    token = match.group(0)
-    if not token.startswith('"'):
-        return ""
-
-    def escape(pair: re.Match) -> str:
-        char = pair.group(1)
-        if len(char) > 1 or char in '"\\/':
-            return pair.group(0)
-        if char in _JSON_ESCAPE_LETTERS:
-            word = _WORD.match(token, pair.start() + 1).group(0)
-            if not _is_latex(char, word):
-                return pair.group(0)
-        return "\\" + pair.group(0)
-
-    return _ESCAPE.sub(escape, token)
-
-
-def _is_latex(letter: str, word: str) -> bool:
-    if word == letter:
+def _never_text(escape: str) -> bool:
+    if escape in ('"', "\\", "/") or _UNICODE.fullmatch(escape):
         return False
-    if letter == "n":
-        return word in _NEWLINE_LATEX_WORDS
-    if letter == "t":
-        return word[1].islower()
-    return True
+    return escape[0] not in "nrt"
+
+
+def _macro_after_one_backslash(escape: str) -> bool:
+    return len(escape) > 1 and (escape[0] in "rt" or escape in _NEWLINE_MACROS)
+
+
+def _keep_latex(text: str) -> str:
+    strings = [token for token in _TOKEN.findall(text) if token.startswith('"')]
+    one_backslash = any(
+        _never_text(escape) for string in strings for escape in _ESCAPE.findall(string)
+    )
+
+    def escape(match: re.Match) -> str:
+        name = match.group(1)
+        if _never_text(name) or (one_backslash and _macro_after_one_backslash(name)):
+            return "\\" + match.group(0)
+        return match.group(0)
+
+    def token(match: re.Match) -> str:
+        if not match.group(0).startswith('"'):
+            return ""
+        return _ESCAPE.sub(escape, match.group(0))
+
+    return _TOKEN.sub(token, text)
 
 
 def _holds_control(value) -> bool:
@@ -53,9 +59,7 @@ def _holds_control(value) -> bool:
 
 def _decode(text: str):
     try:
-        value = json.loads(
-            _STRING_OR_TRAILING_COMMA.sub(_keep_latex, text), strict=False
-        )
+        value = json.loads(_keep_latex(text), strict=False)
     except json.JSONDecodeError:
         return None
     return None if _holds_control(value) else value
