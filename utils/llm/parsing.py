@@ -1,3 +1,4 @@
+import bisect
 import json
 import re
 
@@ -122,7 +123,7 @@ def _inline_closer(text: str, tokens: list, index: int, end: int) -> int | None:
     _, close_start, close_end = tokens[index]
     before = text[close_start - 1]
     prices = after.isdigit() and text[close_end : close_end + 1].isdigit()
-    return None if before.isspace() or before in "([{" or prices else index
+    return None if before.isspace() or before in '([{"' or prices else index
 
 
 def _math_spans(text: str):
@@ -185,8 +186,14 @@ class _Corrupt(Exception):
 
 def _object(pairs: list) -> dict:
     value = dict(pairs)
-    if len(value) < len(pairs) and _holds_control(pairs):
-        raise _Corrupt
+    if len(value) < len(pairs):
+        last = {key: index for index, (key, _item) in enumerate(pairs)}
+        dropped = [
+            item for index, (key, item) in enumerate(pairs) if last[key] != index
+        ]
+        if _holds_control(dropped):
+            raise _Corrupt
+        _map_strings(dropped, _restore_math)
     return value
 
 
@@ -206,16 +213,13 @@ def _decode(text: str):
             parse_constant=_not_json,
             object_pairs_hook=_object,
         )
-    except _Corrupt:
+        return (
+            _REJECTED if _holds_control(value) else _map_strings(value, _restore_math)
+        )
+    except (_Corrupt, _Ambiguous):
         return _REJECTED
-    except ValueError:
+    except (ValueError, RecursionError):
         return _INVALID
-    if _holds_control(value):
-        return _REJECTED
-    try:
-        return _map_strings(value, _restore_math)
-    except _Ambiguous:
-        return _REJECTED
 
 
 def _closing(text: str, start: int) -> int | None:
@@ -249,7 +253,7 @@ def _bracketed(text: str):
         end = _closing(text, index)
         if end is None:
             return
-        yield text[index : end + 1]
+        yield index, end + 1
         index = end + 1
 
 
@@ -272,17 +276,33 @@ def _json_candidates(response: str) -> list:
     whole = _decoded(response)
     if whole is not _INVALID:
         return [(whole, True)]
-    blocks = [body for label, body in _fenced_blocks(response) if label == "json"]
+    spans = list(_bracketed(response))
+    starts = [start for start, _end in spans]
+
+    def inside_a_span(offset: int) -> bool:
+        at = bisect.bisect_right(starts, offset) - 1
+        return at >= 0 and offset < spans[at][1]
+
+    blocks = [
+        body
+        for label, body, opened in _fenced_blocks(response)
+        if label == "json" and not inside_a_span(opened)
+    ]
     candidates = [(_decoded(block), True) for block in blocks]
-    candidates += [(_decoded(span), False) for span in _bracketed(response)]
+    candidates += [(_decoded(response[start:end]), False) for start, end in spans]
     return [
         (value, complete) for value, complete in candidates if value is not _INVALID
     ]
 
 
+def _fragment(candidate: tuple) -> bool:
+    value, complete = candidate
+    return not complete and not isinstance(value, dict)
+
+
 def _json_reply(response: str, read):
     errors = []
-    for value, _complete in _json_candidates(response):
+    for value, _complete in sorted(_json_candidates(response), key=_fragment):
         try:
             return read(value)
         except ValueError as error:
@@ -312,22 +332,25 @@ def _fence(line: str) -> tuple[int, str] | None:
     return ticks, label
 
 
-def _fenced_blocks(text: str) -> list[tuple[str, str]]:
-    blocks, label, ticks, lines = [], None, 0, []
+def _fenced_blocks(text: str) -> list[tuple[str, str, int]]:
+    blocks, label, ticks, lines, opened, offset = [], None, 0, [], 0, 0
     for line in text.split("\n"):
         fence = _fence(line)
         if fence and fence[1] and label in (None, "latex"):
-            (ticks, label), lines = fence, []
+            (ticks, label), lines, opened = fence, [], offset
         elif fence and not fence[1] and label is not None and fence[0] >= ticks:
-            blocks.append((label, "\n".join(lines).strip()))
+            blocks.append((label, "\n".join(lines).strip(), opened))
             label = None
         elif label is not None:
             lines.append(line)
+        offset += len(line) + 1
     return blocks
 
 
-def _paper(blocks: list[tuple[str, str]]) -> str | None:
-    return next((body for label, body in blocks if label == "latex" and body), None)
+def _paper(blocks: list[tuple[str, str, int]]) -> str | None:
+    return next(
+        (body for label, body, _opened in blocks if label == "latex" and body), None
+    )
 
 
 def parse_latex(response: str):
@@ -341,7 +364,7 @@ def parse_json_and_latex(response_text: str) -> str | None:
         return None
 
     worklog = None
-    logs = [body for label, body in blocks if label == "json"]
+    logs = [body for label, body, _opened in blocks if label == "json"]
     if logs:
         worklog = _decode(logs[0])
         if worklog is _INVALID or worklog is _REJECTED:
