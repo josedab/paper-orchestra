@@ -509,7 +509,7 @@ def misconfigured_calls():
         raise llm.ConfigError("Missing GEMINI_API_KEY.")
 
     def most_after_cancel(workers):
-        # A worker can take one more queued task before the cancel reaches it.
+        # Held calls keep the other workers busy, so only the first worker can start a queued task before the cancel.
         return workers + 1
 
     calls.call = call
