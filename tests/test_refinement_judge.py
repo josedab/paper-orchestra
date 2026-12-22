@@ -1,9 +1,13 @@
 import json
 import random
+import sys
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
 
+import paper_writing_cli
+from methods import paper_writer
 from methods.agents import content_refinement_agent
 from methods.agents.content_refinement_agent import ContentRefinementAgent
 from methods.prompts.content_refinement_agent import (
@@ -285,3 +289,66 @@ def test_reviewer_noise_rarely_accepts_a_revision_that_changed_nothing(sigma):
     assert unchanged < 0.05
     assert worse < unchanged
     assert better > 0.3
+
+
+@pytest.mark.parametrize(
+    "flags, reviewer",
+    [(["--reviewer_model_name", REVIEWER], REVIEWER), ([], "gemini-3-flash-preview")],
+    ids=["named", "default"],
+)
+def test_the_cli_hands_the_reviewer_model_to_the_refinement_stage(
+    fake_agents, paper_dirs, tmp_path, monkeypatch, flags, reviewer
+):
+    run_dir, template_dir = paper_dirs
+    built = []
+
+    class Recording(paper_writer.ContentRefinementAgent):
+        def __init__(self, *args, **kwargs):
+            built.append(kwargs)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(paper_writer, "ContentRefinementAgent", Recording)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "paper_writing_cli.py",
+            "--raw_materials_dir",
+            str(run_dir / "raw_materials"),
+            "--latex_template_dir",
+            str(template_dir),
+            "--output_dir",
+            str(tmp_path / "output"),
+            "--idea_filename",
+            "idea_dense.md",
+            "--research_cutoff",
+            "2024-11",
+            "--reflection_model_name",
+            WRITER,
+            *flags,
+        ],
+    )
+
+    paper_writing_cli.main()
+
+    assert [(kwargs["model_name"], kwargs["reviewer_model_name"]) for kwargs in built] == [
+        (WRITER, reviewer)
+    ]
+
+
+def test_a_new_reviewer_model_reruns_only_refinement(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+
+    def write(reviewer, resume):
+        return paper_writer.write_single_paper(
+            str(run_dir), str(template_dir), reviewer_model_name=reviewer, resume=resume
+        )
+
+    assert write("copilot:judge-a", resume=False)
+    first_run = Counter(fake_agents.counts)
+    assert write("copilot:judge-a", resume=True)
+    assert fake_agents.counts == first_run
+
+    assert write("copilot:judge-b", resume=True)
+
+    assert fake_agents.counts - first_run == Counter({"ContentRefinementAgent": 1})
