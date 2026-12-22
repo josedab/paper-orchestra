@@ -76,6 +76,7 @@ def test_parse_json_keeps_latex_written_with_one_backslash():
         r"Bold \textbf{this} next to $\sum_i x_i$",
         r"A 3$\times$3 grid",
         r"Pay $5 for $\theta$ and $10.50 for $\tau$",
+        r"A $2\times$ speedup",
     ],
 )
 def test_parse_json_reads_a_latex_command_as_latex(text):
@@ -131,6 +132,11 @@ def test_parse_json_keeps_json_escapes_that_are_not_latex(reply, parsed):
         {"note": "Cost $5\nat $p=0.1$."},
         {"table": "Price ($)\test. ($)"},
         {"note": "Pay $5 $\\alpha$ then\nat $x$"},
+        {"note": "$5 a day\nat $10"},
+        {"code": "echo $USER\nat $time"},
+        {"eq": "$1/x$\nat $x$"},
+        {"note": "From $10.50 a\nat US$3 each"},
+        {"note": "$5 per run\nat ($x$)"},
         {"eq": "$\\theta + \\nabla f$ and \\textbf{x}"},
         ["line\r\nrest", '\u00e9 "quoted" / slash'],
     ],
@@ -185,6 +191,7 @@ def test_latex_in_one_field_never_changes_a_table_in_another():
         '{"eq": "$a \\to b$"}',
         '{"eq": "$\\rx + \\tA$"}',
         '{"eq": "$\\theta\\n+\\nu$"}',
+        '{"eq": "$2\\nu$"}',
     ],
 )
 def test_a_tab_newline_or_return_before_one_letter_in_math_is_rejected(reply):
@@ -202,6 +209,30 @@ def test_parse_json_reads_no_object_from_a_citation_marker_alone():
 
 def test_parse_json_never_searches_complete_json_for_fragments():
     assert llm.parse_json(json.dumps(["```json {} ```"])) == ["```json {} ```"]
+
+
+@pytest.mark.parametrize(
+    "reply, parsed",
+    [
+        ('```json\n[1]\n```\n{"Overall": 7}', {"Overall": 7}),
+        ('```json\n["```"]\n```', ["```"]),
+        ('A: ["```json {} ```", "\\u0007"]', None),
+        ('{} {"s": "\\u0007"}', None),
+        ('{} {"s": "$\\nu$"}', None),
+    ],
+)
+def test_parse_json_weighs_every_candidate_and_reads_fences_outside_strings(
+    reply, parsed
+):
+    assert llm.parse_json(reply) == parsed
+
+
+def test_a_line_break_before_a_formula_leaves_its_dollar_unescaped():
+    assert llm.parse_json(r'{"s": "a\\\\$\theta$"}') == {"s": r"a\\$\theta$"}
+
+
+def test_parse_json_rejects_a_control_character_behind_a_repeated_key():
+    assert llm.parse_json(json.dumps({"\b": "\x07", "\\b": 2})) is None
 
 
 def test_parse_json_rejects_a_control_character_hidden_behind_a_math_key():
@@ -228,15 +259,22 @@ def template_macros():
     return sorted(names)
 
 
-@pytest.mark.parametrize("prefix", ["", "Price $5. Use "])
-def test_a_template_macro_in_math_round_trips_or_is_rejected(prefix):
+@pytest.mark.parametrize("prefix, lead", [("", ""), ("Price $5. Use ", ""), ("", "2")])
+def test_a_template_macro_in_math_round_trips_or_is_rejected(prefix, lead):
     changed = [
         name
         for name in template_macros()
-        if llm.parse_json('{"m": "' + prefix + "$\\" + name + '$"}')
-        not in (None, {"m": prefix + "$\\" + name + "$"})
+        if llm.parse_json('{"m": "' + prefix + "$" + lead + "\\" + name + '$"}')
+        not in (None, {"m": prefix + "$" + lead + "\\" + name + "$"})
     ]
     assert changed == []
+
+
+def test_parse_json_reads_an_unterminated_string_in_linear_time():
+    reply = '{"s": "' + '\\"' * 16000
+    started = time.perf_counter()
+    assert llm.parse_json(reply) is None
+    assert time.perf_counter() - started < 0.5
 
 
 @pytest.mark.parametrize("opener", ["\\(", "\\[", "$$"])

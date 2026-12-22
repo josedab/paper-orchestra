@@ -348,6 +348,12 @@ def test_a_typed_parse_picks_the_candidate_its_schema_accepts(monkeypatch):
     assert len(provider.requests) == 1
 
 
+def test_a_typed_parse_rejects_a_reply_with_a_corrupt_candidate(monkeypatch):
+    fake_provider(monkeypatch, replies=['{} {"s": "\\u0007"}'] * 5)
+    with pytest.raises(llm.CallFailed):
+        llm.generate("gemini:m", "Find it.", parse=RootModel[dict])
+
+
 def test_a_typed_parse_tells_a_reply_without_json_from_json_null(monkeypatch):
     provider = fake_provider(monkeypatch, replies=["I can't help with that.", "null"])
     assert (
