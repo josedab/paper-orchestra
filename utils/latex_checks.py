@@ -243,7 +243,9 @@ class _Document:
         self.end = end.start() if end else len(self.live)
         self.live = self.live[: self.end]
         self.structure = _structure_problems(self, begin is not None, end is not None)
-        self.sections, self.abstract, self.tail = _top_level_regions(self)
+        self.sections, self.abstract, self.tail, self.appendix = _top_level_regions(
+            self
+        )
 
     def line(self, position: int) -> int:
         return self.text.count("\n", 0, position) + 1
@@ -471,7 +473,7 @@ def _structure_problems(
 
 def _top_level_regions(
     document: "_Document",
-) -> tuple[list["_Section"], "_Span | None", int]:
+) -> tuple[list["_Section"], "_Span | None", int, list["_Section"]]:
     live, sections, abstract, tails = document.live, [], None, []
     braces, depth, index = [], 0, document.body_start
     abstract_start = None
@@ -525,16 +527,20 @@ def _top_level_regions(
             braces.pop()
         index += 1
     tail = min(tails, default=len(live))
-    sections = [section for section in sections if section[0] < tail]
-    ends = [start for start, _, _ in sections[1:]] + [tail]
     return (
-        [
-            _Section(start, header_end, end, title)
-            for (start, header_end, title), end in zip(sections, ends)
-        ],
+        _slots([section for section in sections if section[0] < tail], tail),
         abstract,
         tail,
+        _slots([section for section in sections if section[0] >= tail], len(live)),
     )
+
+
+def _slots(found: list, end: int) -> list["_Section"]:
+    ends = [start for start, _, _ in found[1:]] + [end]
+    return [
+        _Section(start, header_end, stop, title)
+        for (start, header_end, title), stop in zip(found, ends)
+    ]
 
 
 def _citations(live: str):
@@ -834,7 +840,19 @@ def _sections_problems(before: _Document, after: _Document) -> list[Problem]:
             in placeholders
         ):
             free[command] = "value"
-    problems = _locked_preamble(before, after, free) + _unfilled(after, after.sections)
+    slots, candidates = (
+        before.sections + before.appendix,
+        after.sections + after.appendix,
+    )
+    problems = _locked_preamble(before, after, free) + _unfilled(after, candidates)
+    if before.abstract is not None and after.abstract is None:
+        problems.append(
+            Problem(
+                "completeness",
+                "missing",
+                "the abstract from the input is missing; keep it and write it",
+            )
+        )
     if after.abstract is not None and _is_empty(
         after, after.abstract.start, after.abstract.end
     ):
@@ -867,10 +885,24 @@ def _sections_problems(before: _Document, after: _Document) -> list[Problem]:
                 "the text between \\begin{document} and the first section, such as \\maketitle, must stay as in the input",
             )
         )
-    written = [after.fixed(section.start, section.end) for section in after.sections]
+    written = [after.fixed(section.start, section.end) for section in candidates]
     cursor = 0
-    for section in before.sections:
+    for section in slots:
         if _is_empty(before, section.header_end, section.end):
+            if not any(
+                _same_slot(before, section, after, candidate)
+                for candidate in candidates
+            ):
+                labels = "".join(
+                    f" or its \\label{{{label}}}" for label in _labels(before, section)
+                )
+                problems.append(
+                    Problem(
+                        "completeness",
+                        "missing",
+                        f"section '{section.title}' from the input is missing; keep a section with that title{labels} and write it",
+                    )
+                )
             continue
         text = before.fixed(section.start, section.end)
         if text in written[cursor:]:
@@ -884,6 +916,23 @@ def _sections_problems(before: _Document, after: _Document) -> list[Problem]:
                 )
             )
     return problems + _locked_bibliography(before, after)
+
+
+def _labels(document: _Document, section: _Section) -> set[str]:
+    return {
+        " ".join(label.split())
+        for label in re.findall(
+            r"\\label\s*\{([^{}]*)\}", document.live[section.header_end : section.end]
+        )
+    }
+
+
+def _same_slot(
+    before: _Document, old: _Section, after: _Document, new: _Section
+) -> bool:
+    return old.title.lower() == new.title.lower() or bool(
+        _labels(before, old) & _labels(after, new)
+    )
 
 
 def _front(document: _Document) -> str:
