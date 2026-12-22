@@ -1,0 +1,35 @@
+[
+  {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": {
+              "head": "--- experimental_log.md ---\n| method | accuracy |\n| base | 0.71 |\n| ours | 0.78 ",
+              "len": 312,
+              "sha256": "2033da919134ce5e39cd6783f87748d2bbe4801d6ec57a5abad6ce9235b41025"
+            }
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "generationConfig": {
+      "temperature": 0.75
+    },
+    "method": "generateContent",
+    "model": "gemini-3.1-pro-preview",
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": {
+            "head": "Role: Senior area chair.\nTask: Decide which of two versions of the same research",
+            "len": 1032,
+            "sha256": "7b7cc74cd025c4e33566ff84eb65e7b6413a0e0135434677709b1de8f2669c10"
+          }
+        }
+      ],
+      "role": "user"
+    }
+  }
+]

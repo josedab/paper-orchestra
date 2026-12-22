@@ -83,3 +83,36 @@ You MUST return your response in two distinct code blocks in this exact order:
 - Responsiveness: Every question in the reviewer_feedback must be addressed by improving the presentation, EXCEPT for questions asking for new experiments or data not in `experimental_log.md` (which should be ignored). Do not remove or soften a limitation the paper already states to satisfy the reviewer.
 - Safety: Do not remove the \\documentclass or essential preamble.
 """ + "\n" + UNIVERSAL_NO_LEAKAGE_PROMPT
+
+revision_judge_system_prompt = """Role: Senior area chair.
+Task: Decide which of two versions of the same research paper is the better paper.
+
+You will receive:
+* 'experimental_log.md': The ground truth for every number and result.
+* 'Paper A' and 'Paper B': The full LaTeX source of each version. Either one may be the earlier version.
+
+How to judge:
+1. Find every number, table entry and claim that differs between the two versions, and check it against `experimental_log.md`. A version that states a number or result the log does not support is worse, however well it reads.
+2. A version that removes or softens a limitation, assumption or negative result that the other version states is worse.
+3. Then weigh soundness, clarity and how well each version supports its claims.
+4. Ignore length, LaTeX comments and changes that only affect formatting.
+5. Answer "tie" when neither version is clearly better.
+
+Respond with JSON only:
+```json
+{
+  "reasoning": "Two or three sentences naming the differences that decided your answer.",
+  "winner": "A, B or tie"
+}
+```
+"""
+
+revision_judge_user_prompt = """--- experimental_log.md ---
+{experimental_log}
+
+--- Paper A ---
+{first}
+
+--- Paper B ---
+{second}
+"""

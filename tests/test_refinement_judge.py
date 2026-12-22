@@ -16,7 +16,7 @@ pytestmark = pytest.mark.usefixtures("hermetic", "fake_tex")
 WRITER = "gemini:writer-model"
 REVIEWER = "copilot:reviewer-model"
 LOG = "Accuracy on the held-out split is 0.78.\n"
-DRAFT = "\\documentclass{article}\n\\begin{document}\nAccuracy is 0.78.\n\\end{document}\n"
+DRAFT = "\\documentclass{article}\n\\begin{document}\nAccuracy is 0.78.\n\\end{document}"
 REVISED = DRAFT.replace("Accuracy is 0.78.", "Held-out accuracy is 0.78.")
 REVIEW = {"Overall": 5, "Soundness": 3}
 UNAVAILABLE = llm.CallFailed(llm.parse_model(REVIEWER), 5, False, "503")
@@ -43,7 +43,8 @@ def judge(old_first, new_first):
     return reply
 
 
-PREFERS_NEW = judge(["new"] * 3, ["new"] * 3)
+def prefers_new(new_shown_first):
+    return json.dumps({"winner": "A" if new_shown_first else "B"})
 
 
 def refine(
@@ -107,7 +108,7 @@ def refine(
 def test_the_reviewer_model_reviews_and_judges_while_the_writer_revises(
     tmp_path, monkeypatch
 ):
-    agent, seen = refine(tmp_path, monkeypatch, PREFERS_NEW)
+    agent, seen = refine(tmp_path, monkeypatch, prefers_new)
 
     assert seen.revised_by == ["writer-model"]
     assert seen.reviewed_by == [REVIEWER, REVIEWER]
@@ -146,7 +147,7 @@ def test_the_reviewer_model_reviews_and_judges_while_the_writer_revises(
 def test_a_reviewer_that_is_the_writer_is_recorded_as_not_independent(
     tmp_path, monkeypatch, capsys, reviewer
 ):
-    agent, _ = refine(tmp_path, monkeypatch, PREFERS_NEW, reviewer=reviewer)
+    agent, _ = refine(tmp_path, monkeypatch, prefers_new, reviewer=reviewer)
 
     assert agent.outcome.details["judge_independent"] is False
     assert agent.worklogs["v1"]["judge"]["independent"] is False
@@ -211,7 +212,7 @@ def test_a_failed_judgment_rejects_the_revision(tmp_path, monkeypatch, reply):
 
 
 def test_a_failed_review_of_a_preferred_revision_rejects_it(tmp_path, monkeypatch):
-    agent, _ = refine(tmp_path, monkeypatch, PREFERS_NEW, reviews=[REVIEW, UNAVAILABLE])
+    agent, _ = refine(tmp_path, monkeypatch, prefers_new, reviews=[REVIEW, UNAVAILABLE])
 
     assert agent.current_tex == DRAFT
     assert agent.worklogs["v1"]["outcome"] == "REJECTED_REVIEW_FAILED"
@@ -219,7 +220,7 @@ def test_a_failed_review_of_a_preferred_revision_rejects_it(tmp_path, monkeypatc
 
 
 def test_a_failed_baseline_review_lets_no_revision_through(tmp_path, monkeypatch):
-    agent, seen = refine(tmp_path, monkeypatch, PREFERS_NEW, reviews=[UNAVAILABLE])
+    agent, seen = refine(tmp_path, monkeypatch, prefers_new, reviews=[UNAVAILABLE])
 
     assert agent.current_tex == DRAFT
     assert agent.worklogs == {}
@@ -242,7 +243,7 @@ def test_run_accepts_only_through_judge_revision(tmp_path, monkeypatch):
 
     monkeypatch.setattr(content_refinement_agent, "judge_revision", judge_revision)
 
-    agent, _ = refine(tmp_path, monkeypatch, PREFERS_NEW)
+    agent, _ = refine(tmp_path, monkeypatch, prefers_new)
 
     assert decided == [(DRAFT, REVISED)]
     assert agent.current_tex == DRAFT

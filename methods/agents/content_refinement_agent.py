@@ -16,6 +16,7 @@ import os
 import traceback
 import json
 import shutil
+from collections.abc import Callable
 
 from utils.pdf_utils import compile_latex, load_paper, pdf_to_grid_images
 from utils import llm
@@ -28,9 +29,13 @@ from autoraters.agent_review import (
 
 from methods.prompts.content_refinement_agent import (
     content_refinement_agent_system_prompt,
+    revision_judge_system_prompt,
+    revision_judge_user_prompt,
 )
 from methods.run_report import StageOutcome, describe
 from methods.rewrite_gate import Rejected, gate_rewrite
+
+JUDGE_ASKS_PER_ORDER = 3
 
 
 class ReviewFailed(RuntimeError):
@@ -84,6 +89,61 @@ def _normalized_formatting_review(review) -> dict:
     return normalized
 
 
+def parse_judge_winner(text: str) -> str | None:
+    reply = llm.parse_json(text)
+    winner = reply.get("winner") if isinstance(reply, dict) else None
+    if not isinstance(winner, str):
+        return None
+    label = winner.strip().lower().removeprefix("paper").strip()
+    return {"a": "A", "b": "B", "tie": "tie"}.get(label)
+
+
+def compare_versions(
+    first_tex: str, second_tex: str, experimental_log: str, model_name: str
+) -> str:
+    return llm.generate(
+        model_name,
+        [
+            revision_judge_user_prompt.format(
+                experimental_log=experimental_log, first=first_tex, second=second_tex
+            )
+        ],
+        system=revision_judge_system_prompt,
+        temperature=0.75,
+        parse=parse_judge_winner,
+    )
+
+
+def judge_revision(
+    old_tex: str, new_tex: str, compare: Callable[[str, str], str]
+) -> tuple[str, dict]:
+    """Accept only if no answer prefers the old version and each order has at
+    least two answers for the new one. With independent answers, a revision that
+    changed nothing passes at most 2.56% of the time whatever the judge's tie
+    rate, and 1.56% of the time for a judge that flips a coin."""
+    verdicts = {"old_first": [], "new_first": []}
+    try:
+        for _ in range(JUDGE_ASKS_PER_ORDER):
+            verdicts["old_first"].append(
+                {"A": "old", "B": "new"}.get(compare(old_tex, new_tex), "tie")
+            )
+            verdicts["new_first"].append(
+                {"A": "new", "B": "old"}.get(compare(new_tex, old_tex), "tie")
+            )
+            if any(
+                "old" in answers or answers.count("tie") > 1
+                for answers in verdicts.values()
+            ):
+                return "REJECTED_NOT_PREFERRED", verdicts
+    except llm.CallFailed as error:
+        return "REJECTED_JUDGE_FAILED", {**verdicts, "error": describe(error)}
+    return "ACCEPTED_JUDGE_PREFERRED", verdicts
+
+
+def _model_id(model_name: str) -> str:
+    return llm.parse_model(model_name).model.casefold()
+
+
 class ContentRefinementAgent:
     def __init__(
         self,
@@ -93,12 +153,14 @@ class ContentRefinementAgent:
         model_name: str = "gemini-3.1-pro-preview",
         max_reflections: int = 3,
         work_dir: str = "./paper_workspace",
+        reviewer_model_name: str = "gemini-3-flash-preview",
     ):
         """
         Agent responsible for refining a paper by dynamically generating reviews
         and addressing feedback in a loop.
         """
         self.model_name = model_name
+        self.reviewer_model_name = reviewer_model_name
         self.max_reflections = max_reflections
         self.system_prompt = content_refinement_agent_system_prompt
         self.work_dir = work_dir
@@ -128,6 +190,11 @@ class ContentRefinementAgent:
         self.reviews_failed = 0
         self.revisions_attempted = 0
         self.revisions_rejected = 0
+        self.judge_independent = _model_id(model_name) != _model_id(reviewer_model_name)
+        if not self.judge_independent:
+            self._degrade(
+                f"the reviewer model {reviewer_model_name} is also the writer model, so the judge is not independent"
+            )
 
     def _read_file(self, path: str) -> str:
         with open(path, "r", encoding="utf-8") as f:
@@ -147,7 +214,7 @@ class ContentRefinementAgent:
 
             review = perform_review_agentreview(
                 text=paper_text,
-                model_name=self.model_name,
+                model_name=self.reviewer_model_name,
             )
         except llm.ConfigError:
             raise
@@ -263,8 +330,8 @@ Respond in JSON format with the following structure:
         """
         Main execution loop:
         1. Compile Initial Draft -> Review.
-        2. Refine -> Compile -> Review.
-        3. Repeat until score increases or max_reflections reached.
+        2. Refine -> Gates -> Pairwise judge -> Review the accepted version.
+        3. Stop at the first revision the judge does not accept, or after max_reflections.
         """
         self.current_tex = self._read_file(texfile_path)
         worklog_save_path = os.path.join(
@@ -407,130 +474,60 @@ INSTRUCTION:
                 print(f" >> Generating snapshots for v{i+1}...")
                 pdf_to_grid_images(cur_pdf_path, screenshots_dir)
 
-                try:
-                    new_review, new_score = self._get_peer_review(
-                        cur_pdf_path, f"v{i+1}"
-                    )
-                except ReviewFailed as error:
-                    self.reviews_failed += 1
-                    self._degrade(
-                        f"review of revision {i+1} failed, so the revision was not accepted: {error}"
-                    )
-                    self.worklogs[f"v{i+1}"] = {
-                        "round": i + 1,
-                        "agent_plan": parsed["json"],
-                        "outcome": "REJECTED_NO_VERDICT",
-                        "review_error": str(error),
-                    }
-                    with open(worklog_save_path, "w", encoding="utf-8") as f:
-                        json.dump(self.worklogs, f, indent=4)
-                    break
-
-                # --- COMPARISON LOGIC & METRICS EXTRACTION ---
-                old_metrics = self._extract_scores(current_peer_review)
-                new_metrics = self._extract_scores(new_review)
-
-                excluded_axes = ["Overall", "Confidence"]
-                comparison_axes = [
-                    k
-                    for k in new_metrics.keys()
-                    if k in old_metrics and k not in excluded_axes
-                ]
-
-                total_gain = 0.0
-                total_drop = 0.0
-                deltas = {}
-
-                for k in comparison_axes:
-                    delta = new_metrics[k] - old_metrics[k]
-                    deltas[k] = delta
-                    if delta > 0:
-                        total_gain += delta
-                    elif delta < 0:
-                        total_drop += abs(delta)
-
+                outcome, verdicts = judge_revision(
+                    self.current_tex,
+                    new_tex,
+                    lambda first, second: compare_versions(
+                        first,
+                        second,
+                        context_files["experimental_log"],
+                        self.reviewer_model_name,
+                    ),
+                )
+                print(f" >> Judge on v{i+1}: {outcome} {verdicts}")
                 current_log_entry = {
                     "round": i + 1,
                     "agent_plan": parsed["json"],
-                    "scores_before": old_metrics,
-                    "scores_after": new_metrics,
-                    "deltas": deltas,
-                    "total_gain": total_gain,
-                    "total_drop": total_drop,
-                    "outcome": "UNKNOWN",  # Will be updated below
+                    "outcome": outcome,
+                    "judge": {
+                        "writer_model": self.model_name,
+                        "reviewer_model": self.reviewer_model_name,
+                        "independent": self.judge_independent,
+                        **verdicts,
+                    },
+                    "scores_before": self._extract_scores(current_peer_review),
                 }
-
-                print(f" >> Score Analysis v{i+1}:")
-                print(
-                    f"    Overall: {old_metrics['Overall']} -> {new_metrics['Overall']}"
-                )
-                print(f"    Sub-axes Gain: +{total_gain} | Drop: -{total_drop}")
-                print(f"    Sub-axes Deltas: {deltas}")
-
-                # Case 1: Overall Increased -> SUCCESS -> ACCEPT & CONTINUE
-                if new_metrics["Overall"] > old_metrics["Overall"]:
-                    print(
-                        " >> SUCCESS: Overall Score increased! Progressing to next iteration..."
+                if outcome == "REJECTED_JUDGE_FAILED":
+                    self.reviews_failed += 1
+                    self._degrade(
+                        f"the judge failed on revision {i+1}, so the revision was not accepted: {verdicts['error']}"
                     )
-
-                    current_log_entry["outcome"] = "ACCEPTED_SCORE_INCREASE"
-                    self.worklogs[f"v{i+1}"] = current_log_entry
-
-                    self.current_tex = new_tex
-                    self.current_score = new_score
-                    current_peer_review = new_review
-                    final_valid_pdf_path = cur_pdf_path
-
-                    # Save Log and Continue loop
-                    with open(worklog_save_path, "w", encoding="utf-8") as f:
-                        json.dump(self.worklogs, f, indent=4)
-
-                # Case 2: Overall Decreased -> FAIL -> BREAK & REVERT
-                elif new_metrics["Overall"] < old_metrics["Overall"]:
-                    print(
-                        " >> STOP: Overall Score decreased. Reverting to previous iteration."
-                    )
-
-                    current_log_entry["outcome"] = "REJECTED_SCORE_DECREASE"
-                    self.worklogs[f"v{i+1}"] = current_log_entry
-
-                    # Save Log and Break
-                    with open(worklog_save_path, "w", encoding="utf-8") as f:
-                        json.dump(self.worklogs, f, indent=4)
-                    break
-
-                # Case 3: Overall Same
-                else:
-                    if total_drop > total_gain:
-                        # Case 3b: Too much internal degradation -> BREAK & REVERT
-                        print(
-                            " >> STOP: Overall same, but sub-axes degraded (Drop > Gain). Reverting."
+                elif outcome.startswith("ACCEPTED"):
+                    try:
+                        new_review, new_score = self._get_peer_review(
+                            cur_pdf_path, f"v{i+1}"
                         )
-
-                        current_log_entry["outcome"] = "REJECTED_DEGRADATION"
-                        self.worklogs[f"v{i+1}"] = current_log_entry
-
-                        # Save Log and Break
-                        with open(worklog_save_path, "w", encoding="utf-8") as f:
-                            json.dump(self.worklogs, f, indent=4)
-                        break
+                    except ReviewFailed as error:
+                        self.reviews_failed += 1
+                        self._degrade(
+                            f"review of revision {i+1} failed, so the revision was not accepted: {error}"
+                        )
+                        current_log_entry["outcome"] = "REJECTED_REVIEW_FAILED"
+                        current_log_entry["review_error"] = str(error)
                     else:
-                        # Case 3a: Gain >= Drop -> ACCEPT & CONTINUE
-                        print(
-                            " >> ACCEPT & CONTINUE: Overall same, internal metrics stable/improved. Progressing to next iteration..."
+                        current_log_entry["scores_after"] = self._extract_scores(
+                            new_review
                         )
-
-                        current_log_entry["outcome"] = "ACCEPTED_NEUTRAL_IMPROVEMENT"
-                        self.worklogs[f"v{i+1}"] = current_log_entry
-
                         self.current_tex = new_tex
                         self.current_score = new_score
                         current_peer_review = new_review
                         final_valid_pdf_path = cur_pdf_path
 
-                        # Save Log and Continue loop
-                        with open(worklog_save_path, "w", encoding="utf-8") as f:
-                            json.dump(self.worklogs, f, indent=4)
+                self.worklogs[f"v{i+1}"] = current_log_entry
+                with open(worklog_save_path, "w", encoding="utf-8") as f:
+                    json.dump(self.worklogs, f, indent=4)
+                if not current_log_entry["outcome"].startswith("ACCEPTED"):
+                    break
             except llm.ConfigError:
                 raise
             except Exception as e:
@@ -675,6 +672,18 @@ block.
                     entry["outcome"].startswith("ACCEPTED")
                     for entry in self.worklogs.values()
                 ),
+                "writer_model": self.model_name,
+                "reviewer_model": self.reviewer_model_name,
+                "judge_independent": self.judge_independent,
+                "judge_verdicts": {
+                    version: {
+                        "outcome": entry["outcome"],
+                        "old_first": entry["judge"]["old_first"],
+                        "new_first": entry["judge"]["new_first"],
+                    }
+                    for version, entry in self.worklogs.items()
+                    if "judge" in entry
+                },
             },
         )
         return final_pdf_output_path
