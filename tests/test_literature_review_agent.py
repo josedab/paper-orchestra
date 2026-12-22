@@ -196,3 +196,44 @@ def test_a_config_error_in_discovery_cancels_the_queued_searches(
         literature_agent(paper, tmp_path).run(paper.outline, "2024-11")
 
     assert misconfigured_calls.count <= misconfigured_calls.most_after_cancel(10)
+
+
+def test_a_literature_draft_that_keeps_failing_the_checks_fails_its_stage(
+    paper, tmp_path, monkeypatch, fake_s2, fake_tex
+):
+    task = {"section": "Introduction", "focus": "adapters", "context": ""}
+    edited = (
+        open(paper.template)
+        .read()
+        .replace("\\section{Method}", "\\section{Method}\nA method nobody asked for.")
+    )
+    notes = []
+
+    def synthesize(agent, outline, papers, cutoff_date, note=None):
+        notes.append(note)
+        return edited
+
+    monkeypatch.setattr(
+        HybridLiteratureAgent, "_collect_search_tasks", lambda agent, outline: [task]
+    )
+    monkeypatch.setattr(
+        HybridLiteratureAgent,
+        "_discover_candidates",
+        lambda agent, task, outline, cutoff_date: [
+            {"title": TITLE, "year": 2021, "reason": "The baseline."}
+        ],
+    )
+    monkeypatch.setattr(HybridLiteratureAgent, "_synthesize_content", synthesize)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    fake_s2.replies[TITLE] = [fake_s2.answer(data=[fake_s2.record(TITLE)])]
+
+    with pytest.raises(StageFailed) as failure:
+        literature_agent(paper, tmp_path).run(paper.outline, "2024-11")
+
+    assert notes[0] is None
+    assert "section 'Method'" in notes[1]
+    assert len(notes) == 2
+    details = failure.value.details
+    assert details["rewrite"]["failed_gates"] == ["protected"]
+    assert details["verified"] == 1
+    assert not (tmp_path / "literature" / "updated_template.tex").exists()

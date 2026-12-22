@@ -11,6 +11,11 @@ CITATION_MAP = {"Hu2022Lora": {"title": "LoRA", "abstract": "Low-rank updates."}
 GOOD = {"Overall": 5, "Soundness": 3}
 BETTER = {"Overall": 6, "Soundness": 4}
 NO_ISSUES = {"figure_and_tables": {}, "other_issues": []}
+TOO_WIDE = {
+    "figure_and_tables": {
+        "Table 1": {"detected_issue": "too wide", "suggested_fix": "resize it"}
+    }
+}
 
 
 def document(body, bibliography="references"):
@@ -23,29 +28,50 @@ def document(body, bibliography="references"):
 
 
 DRAFT = document("Low-rank adapters \\citep{Hu2022Lora} train few weights.")
+UNKNOWN_KEY = document("Adapters \\citep{Unknown2024} help.")
+REVISED = document("Low-rank adapters \\citep{Hu2022Lora} train 1% of the weights.")
 
 
-def refine(tmp_path, monkeypatch, candidates, reviews):
-    candidates, reviews, prompts = iter(candidates), iter(reviews), []
+def refine(
+    tmp_path,
+    monkeypatch,
+    candidates,
+    reviews,
+    formatting_review=NO_ISSUES,
+    format_replies=(),
+    max_reflections=1,
+):
+    candidates, reviews, format_replies = (
+        iter(candidates),
+        iter(reviews),
+        iter(format_replies),
+    )
+    prompts, reviewed = [], []
 
     def generate(model, parts, **kwargs):
         prompts.append("\n".join(part for part in parts if isinstance(part, str)))
-        if kwargs.get("parse") is llm.parse_json_and_latex:
+        parse = kwargs.get("parse")
+        if parse is llm.parse_json_and_latex:
             return json.dumps({"json": {"plan": "revise"}, "latex": next(candidates)})
-        return NO_ISSUES
+        if parse is llm.parse_json:
+            return formatting_review
+        reply = next(format_replies)
+        return reply if parse is None else llm.parse_latex(reply)
+
+    def review(text, model_name):
+        reviewed.append(text)
+        return next(reviews)
 
     monkeypatch.setattr(content_refinement_agent.llm, "generate", generate)
     monkeypatch.setattr(
         content_refinement_agent, "pdf_to_grid_images", lambda pdf, output_dir: []
     )
     monkeypatch.setattr(
-        content_refinement_agent, "load_paper", lambda pdf_path: "paper text"
-    )
-    monkeypatch.setattr(
         content_refinement_agent,
-        "perform_review_agentreview",
-        lambda text, model_name: next(reviews),
+        "load_paper",
+        lambda pdf_path: pdf_path.rsplit("/", 1)[-1],
     )
+    monkeypatch.setattr(content_refinement_agent, "perform_review_agentreview", review)
     work_dir = tmp_path / "work"
     work_dir.mkdir()
     (work_dir / "references.bib").write_text("@article{Hu2022Lora, title={LoRA}}\n")
@@ -57,11 +83,11 @@ def refine(tmp_path, monkeypatch, candidates, reviews):
         str(tmp_path / "log.md"),
         str(tmp_path / "citation_map.json"),
         str(tmp_path / "guidelines.md"),
-        max_reflections=1,
+        max_reflections=max_reflections,
         work_dir=str(work_dir),
     )
     agent.run(str(tmp_path / "draft.tex"))
-    return agent, prompts
+    return agent, prompts, reviewed
 
 
 def test_a_candidate_whose_bibtex_run_fails_is_not_accepted(
@@ -69,9 +95,92 @@ def test_a_candidate_whose_bibtex_run_fails_is_not_accepted(
 ):
     broken = document("Adapters \\citep{Hu2022Lora} help.", bibliography="missing")
 
-    agent, prompts = refine(
+    agent, prompts, _ = refine(
         tmp_path, monkeypatch, [broken, broken], [GOOD, BETTER, BETTER]
     )
 
     assert agent.current_tex == DRAFT
     assert "I couldn't open database file missing.bib" in prompts[1]
+
+
+def test_a_candidate_that_fails_a_gate_gets_one_repair_turn_naming_the_problems(
+    tmp_path, monkeypatch, fake_tex
+):
+    agent, prompts, reviewed = refine(
+        tmp_path, monkeypatch, [UNKNOWN_KEY, REVISED], [GOOD, BETTER]
+    )
+
+    revisions = [prompt for prompt in prompts if "REFLECTION ITERATION 1" in prompt]
+    assert len(revisions) == 2
+    assert "`Unknown2024`" in revisions[1]
+    assert UNKNOWN_KEY in revisions[1]
+    assert reviewed == ["initial_draft.pdf", "refined_paper_v1.pdf"]
+    assert agent.current_tex == REVISED
+    assert agent.worklogs["v1"]["outcome"] == "ACCEPTED_SCORE_INCREASE"
+
+
+def test_a_candidate_that_fails_again_is_discarded_with_a_worklog_outcome(
+    tmp_path, monkeypatch, fake_tex
+):
+    agent, prompts, reviewed = refine(
+        tmp_path, monkeypatch, [UNKNOWN_KEY, UNKNOWN_KEY], [GOOD]
+    )
+
+    assert sum("REFLECTION ITERATION 1" in prompt for prompt in prompts) == 2
+    assert reviewed == ["initial_draft.pdf"]
+    assert agent.current_tex == DRAFT
+    entry = agent.worklogs["v1"]
+    assert entry["outcome"] == "REJECTED_GATES:citations"
+    assert entry["failed_gates"] == ["citations"]
+    assert entry["repair_attempted"] is True
+    saved = json.loads(
+        (tmp_path / "work" / "content_refinement_worklog.json").read_text()
+    )
+    assert saved["v1"]["outcome"] == "REJECTED_GATES:citations"
+    assert agent.outcome.details["revisions_accepted"] == 0
+    assert agent.outcome.details["revisions_rejected"] == 1
+    assert (tmp_path / "work" / "final_refined_paper.tex").read_text() == DRAFT
+
+
+def test_a_format_candidate_that_compiles_but_changes_content_is_rejected(
+    tmp_path, monkeypatch, fake_tex
+):
+    changed = (
+        "```latex\n" + DRAFT.replace("train few weights", "train no weights") + "\n```"
+    )
+
+    agent, prompts, _ = refine(
+        tmp_path,
+        monkeypatch,
+        [],
+        [GOOD],
+        formatting_review=TOO_WIDE,
+        format_replies=[changed, changed],
+        max_reflections=0,
+    )
+
+    assert sum("LaTeX formatting expert" in prompt for prompt in prompts) == 2
+    assert agent.current_tex == DRAFT
+    assert agent.format_worklogs["v1"]["outcome"] == "REJECTED_GATES:format_content"
+    assert (tmp_path / "work" / "final_refined_paper.tex").read_text() == DRAFT
+
+
+def test_a_format_candidate_that_only_changes_layout_is_accepted(
+    tmp_path, monkeypatch, fake_tex
+):
+    tightened = DRAFT.replace(
+        "\\section{Introduction}", "\\section{Introduction}\\vspace{-2mm}"
+    )
+
+    agent, prompts, _ = refine(
+        tmp_path,
+        monkeypatch,
+        [],
+        [GOOD],
+        formatting_review=TOO_WIDE,
+        format_replies=["```latex\n" + tightened + "\n```"],
+        max_reflections=0,
+    )
+
+    assert agent.current_tex.strip() == tightened.strip()
+    assert agent.format_worklogs["v1"]["outcome"] == "ACCEPTED_COMPILE_SUCCESS"

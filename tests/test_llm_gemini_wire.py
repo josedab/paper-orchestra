@@ -189,6 +189,26 @@ def test_refinement_run(gemini_wire, golden, paper, tmp_path, monkeypatch, fake_
     golden("gemini/refinement_run", gemini_wire.requests)
 
 
+def test_format_repair(gemini_wire, paper, tmp_path, monkeypatch, fake_tex):
+    changed = Path(paper.template).read_text().replace("Method}", "Methods}")
+    gemini_wire.reply_text = f"```latex\n{changed}```"
+    monkeypatch.setattr(
+        content_refinement_agent, "pdf_to_grid_images", lambda pdf_path, output_dir: []
+    )
+    agent = _refinement_agent(paper, tmp_path)
+    agent.max_reflections = 0
+    agent._get_peer_review = lambda pdf_path, label: ({"Overall": 5}, 5.0)
+    agent._get_formatting_review = lambda pdf_path, label: {
+        "figure_and_tables": {
+            "Table 1": {"detected_issue": "too wide", "suggested_fix": "resize"}
+        }
+    }
+    agent.run(paper.template)
+    assert len(gemini_wire.requests) == 2, "format-fix call and its repair turn"
+    assert "format rewrite failed" in json.dumps(gemini_wire.requests[1])
+    assert agent.format_worklogs["v1"]["outcome"] == "REJECTED_GATES:format_content"
+
+
 def test_banana_retrieve(gemini_wire, golden, paper_banana):
     paper_banana_utils.retrieve_few_shot_examples(
         task_name="plot", raw_content=RAW_DATA, description=INTENT, model_name=MODEL
