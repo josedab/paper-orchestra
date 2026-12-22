@@ -425,7 +425,7 @@ TEST_FOR_EACH_CALL = {
     ): ("test_refinement_run",),
     (
         "methods/agents/content_refinement_agent.py",
-        "ContentRefinementAgent.run",
+        "ContentRefinementAgent._refine",
     ): ("test_refinement_run", "test_format_repair"),
     ("methods/agents/content_refinement_agent.py", "compare_versions"): (
         "test_refinement_judge",
