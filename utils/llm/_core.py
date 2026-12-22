@@ -5,7 +5,7 @@ import time
 from typing import Callable, Iterable, Sequence, TypeVar, overload
 
 import dotenv
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel
 
 from utils.llm._types import (
     CallFailed,
@@ -285,8 +285,7 @@ def generate(
 
 def _validate(schema: type[M], text: str) -> M:
     try:
-        value = _json_reply(text, want_object=not issubclass(schema, RootModel))
-        return schema.model_validate(value)
+        return _json_reply(text, schema.model_validate)
     except ValueError as error:
         raise ProviderError(
             f"The reply is not a valid {schema.__name__}. {error}\n"

@@ -5,12 +5,13 @@ _TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|,(?=\s*[\]}])', re.DOTALL)
 _ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|[A-Za-z]+|.)", re.DOTALL)
 _UNICODE = re.compile(r"u[0-9a-fA-F]{4}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_MATH = re.compile(
-    r"(?<!\\)\$\$.+?(?<!\\)\$\$|(?<!\\)\$.+?(?<!\\)\$"
-    r"|(?<!\\)\\\(.+?(?<!\\)\\\)|(?<!\\)\\\[.+?(?<!\\)\\\]",
-    re.DOTALL,
+_DELIMITER = re.compile(r"(?<!\\)(?:\$\$|\$|\\[()\[\]])")
+_CLOSER = {"$$": "$$", "$": "$", "\\(": "\\)", "\\[": "\\]"}
+_PRICE = re.compile(
+    r"\$\d[\d,]*(?:\.\d+)?(?:[kKmMbB]n?)?"
+    r"(?:\Z|[\t\n\r]|[.,;:!?)\]](?=\s|\Z)| +(?:[A-Za-z]{2}|\$)|/[A-Za-z])"
 )
-_EATEN = re.compile(r"([\t\n\r])([A-Za-z]*)")
+_EATEN = re.compile(r"([\t\n\r])([A-Za-z]+)")
 _ESCAPE_LETTER = {"\t": "t", "\n": "n", "\r": "r"}
 _TEXT_COMMANDS = frozenset("""
     newterm nocite ref text textbf textcolor textit textmd textnormal textrm textsc
@@ -83,39 +84,61 @@ class _Ambiguous(ValueError):
     pass
 
 
-def _eaten(match: re.Match) -> str | None:
+def _restore_macro(match: re.Match) -> str:
     control, rest = match.groups()
     name = _ESCAPE_LETTER[control] + rest
-    return name if rest and name in _MACROS else None
-
-
-def _restore_macro(match: re.Match) -> str:
-    name = _eaten(match)
-    if name is None:
+    if name not in _MACROS:
         return match.group(0)
-    if len(name) == 2:
+    if len(rest) == 1:
         raise _Ambiguous(f"{match.group(0)!r} in math could be \\{name}")
     return "\\" + name
 
 
-def _restore_span(span: re.Match) -> str:
-    text = span.group(0)
-    if text[0] == "$" and text[1] != "$":
-        price = span.string[span.end() : span.end() + 1].isdigit()
-        if price or any(_eaten(match) is None for match in _EATEN.finditer(text)):
-            return text
-    return _EATEN.sub(_restore_macro, text)
+def _opens_math(text: str, token: re.Match) -> bool:
+    if token.group(0) != "$":
+        return token.group(0) in _CLOSER
+    after = text[token.end() : token.end() + 1]
+    if not after or after in ")]},.;:!?":
+        return False
+    return not _PRICE.match(text, token.start())
+
+
+def _math_spans(text: str):
+    tokens = list(_DELIMITER.finditer(text))
+    unclosed, index = set(), 0
+    while index < len(tokens):
+        opener, index = tokens[index], index + 1
+        kind = opener.group(0)
+        if kind in unclosed or not _opens_math(text, opener):
+            continue
+        closer = next(
+            (
+                at
+                for at in range(index, len(tokens))
+                if tokens[at].group(0) == _CLOSER[kind]
+            ),
+            None,
+        )
+        if closer is None:
+            unclosed.add(kind)
+            continue
+        yield opener.start(), tokens[closer].end()
+        index = closer + 1
 
 
 def _restore_math(text: str) -> str:
-    return _MATH.sub(_restore_span, text)
+    pieces, last = [], 0
+    for start, end in _math_spans(text):
+        pieces += [text[last:start], _EATEN.sub(_restore_macro, text[start:end])]
+        last = end
+    return "".join(pieces) + text[last:]
 
 
 def _map_strings(value, change):
     if isinstance(value, str):
         return change(value)
     if isinstance(value, dict):
-        return {change(key): _map_strings(item, change) for key, item in value.items()}
+        return {key: _map_strings(item, change) for key, item in value.items()}
     if isinstance(value, list):
         return [_map_strings(item, change) for item in value]
     return value
@@ -142,12 +165,14 @@ def _not_json(constant: str):
 def _decode(text: str):
     try:
         value = json.loads(_keep_latex(text), strict=False, parse_constant=_not_json)
-        value = _map_strings(value, _restore_math)
-    except _Ambiguous:
-        return _REJECTED
     except ValueError:
         return _INVALID
-    return _REJECTED if _holds_control(value) else value
+    if _holds_control(value):
+        return _REJECTED
+    try:
+        return _map_strings(value, _restore_math)
+    except _Ambiguous:
+        return _REJECTED
 
 
 def _closing(text: str, start: int) -> int | None:
@@ -189,40 +214,48 @@ class _Rejected(ValueError):
     pass
 
 
-def _json_values(response: str):
+def _decoded(candidate: str):
+    value = _decode(candidate.strip())
+    if value is _REJECTED:
+        raise _Rejected(
+            "The reply's JSON holds a control character or an ambiguous escape."
+        )
+    return value
+
+
+def _json_candidates(response: str):
     if not response or not isinstance(response, str):
         return
-    fenced = re.findall(r"```json(.*?)```", response, re.DOTALL)
-    for candidate in [response, *fenced, *_bracketed(response)]:
-        value = _decode(candidate.strip())
-        if value is _REJECTED:
-            raise _Rejected(
-                "The reply's JSON holds a control character or an ambiguous escape."
-            )
-        if value is not _INVALID:
-            yield value
+    whole = _decoded(response)
+    if whole is not _INVALID:
+        yield whole, True
+        return
+    for block in re.findall(r"```json(.*?)```", response, re.DOTALL):
+        if (value := _decoded(block)) is not _INVALID:
+            yield value, True
+    for span in _bracketed(response):
+        if (value := _decoded(span)) is not _INVALID:
+            yield value, False
 
 
-def _json_reply(response: str, want_object: bool):
-    for value in _json_values(response):
-        if not want_object or isinstance(value, dict):
-            return value
-    raise ValueError(
-        "The reply holds no JSON object." if want_object else "The reply holds no JSON."
-    )
+def _json_reply(response: str, read):
+    errors = []
+    for value, _complete in _json_candidates(response):
+        try:
+            return read(value)
+        except ValueError as error:
+            errors.append(error)
+    raise errors[0] if errors else ValueError("The reply holds no JSON.")
 
 
 def parse_json(response: str):
-    first_array = None
     try:
-        for value in _json_values(response):
-            if isinstance(value, dict):
+        for value, complete in _json_candidates(response):
+            if isinstance(value, dict) or (complete and isinstance(value, list)):
                 return value
-            if first_array is None and isinstance(value, list):
-                first_array = value
     except _Rejected:
         return None
-    return first_array
+    return None
 
 
 def _fence(line: str) -> tuple[int, str] | None:
