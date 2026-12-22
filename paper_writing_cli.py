@@ -61,8 +61,8 @@ def main():
     )
     parser.add_argument(
         "--reviewer_model_name",
-        default="gemini-3-flash-preview",
-        help="LLM that reviews each refinement round and judges whether a revision beats the version it replaces.",
+        default=None,
+        help="LLM that reviews each refinement round and judges whether a revision beats the version it replaces. Defaults to gemini-3-flash-preview for a Gemini reflection model and to the reflection model itself otherwise.",
     )
     parser.add_argument(
         "--research_cutoff",

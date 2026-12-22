@@ -37,6 +37,7 @@ from methods.rewrite_gate import Rejected, gate_rewrite
 
 JUDGE_ASKS_PER_ORDER = 3
 TIES_ALLOWED_PER_ORDER = 1
+DEFAULT_REVIEWER_MODEL = "gemini-3-flash-preview"
 
 
 class ReviewFailed(RuntimeError):
@@ -141,6 +142,18 @@ def _model_id(model_name: str) -> str:
     return llm.parse_model(model_name).model.casefold().removeprefix("models/")
 
 
+def resolve_reviewer_model(
+    writer_model_name: str, reviewer_model_name: str | None
+) -> str:
+    if reviewer_model_name:
+        return reviewer_model_name
+    try:
+        gemini_writer = llm.parse_model(writer_model_name).provider == "gemini"
+    except llm.ConfigError:
+        gemini_writer = False
+    return DEFAULT_REVIEWER_MODEL if gemini_writer else writer_model_name
+
+
 class ContentRefinementAgent:
     def __init__(
         self,
@@ -150,14 +163,16 @@ class ContentRefinementAgent:
         model_name: str = "gemini-3.1-pro-preview",
         max_reflections: int = 3,
         work_dir: str = "./paper_workspace",
-        reviewer_model_name: str = "gemini-3-flash-preview",
+        reviewer_model_name: str | None = None,
     ):
         """
         Agent responsible for refining a paper by dynamically generating reviews
         and addressing feedback in a loop.
         """
         self.model_name = model_name
-        self.reviewer_model_name = reviewer_model_name
+        self.reviewer_model_name = resolve_reviewer_model(
+            model_name, reviewer_model_name
+        )
         self.max_reflections = max_reflections
         self.system_prompt = content_refinement_agent_system_prompt
         self.work_dir = work_dir
@@ -187,10 +202,12 @@ class ContentRefinementAgent:
         self.reviews_failed = 0
         self.revisions_attempted = 0
         self.revisions_rejected = 0
-        self.judge_independent = _model_id(model_name) != _model_id(reviewer_model_name)
+        self.judge_independent = _model_id(model_name) != _model_id(
+            self.reviewer_model_name
+        )
         if not self.judge_independent:
             self._degrade(
-                f"the reviewer model {reviewer_model_name} is also the writer model, so the judge is not independent"
+                f"the reviewer model {self.reviewer_model_name} is also the writer model, so the judge is not independent"
             )
 
     def _read_file(self, path: str) -> str:

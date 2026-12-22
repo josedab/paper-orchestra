@@ -28,7 +28,10 @@ from methods.agents.outline_agent import OutlineAgent
 from methods.agents.literature_review_agent import HybridLiteratureAgent
 from methods.agents.plotting_agent import PlottingAgent
 from methods.agents.section_writing_agent import SectionWritingAgent
-from methods.agents.content_refinement_agent import ContentRefinementAgent
+from methods.agents.content_refinement_agent import (
+    ContentRefinementAgent,
+    resolve_reviewer_model,
+)
 from methods.run_report import RunReport, StageFailed, attached_details
 from methods.stage_journal import Stage, StageJournal
 
@@ -376,7 +379,7 @@ def write_single_paper(
     plotting_model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     plotting_max_critic_rounds: int = 3,
-    reviewer_model_name: str = "gemini-3-flash-preview",
+    reviewer_model_name: str | None = None,
     resume: bool = False,
 ):
     time_log = {"Start_Time_Absolute": time.time()}
@@ -421,7 +424,9 @@ def write_single_paper(
         final_pdf_path=osp.join(base_dir, "final_paper.pdf"),
         writer_model_name=writer_model_name,
         reflection_model_name=reflection_model_name,
-        reviewer_model_name=reviewer_model_name,
+        reviewer_model_name=resolve_reviewer_model(
+            reflection_model_name, reviewer_model_name
+        ),
         research_cutoff=research_cutoff,
         use_plotting=use_plotting,
         plotting_model_name=plotting_model_name,
@@ -577,7 +582,7 @@ def process_paper_task(
     plotting_model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     plotting_max_critic_rounds: int = 3,
-    reviewer_model_name: str = "gemini-3-flash-preview",
+    reviewer_model_name: str | None = None,
 ):
     """
     Worker function to process a single paper.
@@ -752,7 +757,7 @@ def run_batch_writeup(
     plotting_model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     plotting_max_critic_rounds: int = 3,
-    reviewer_model_name: str = "gemini-3-flash-preview",
+    reviewer_model_name: str | None = None,
 ):
     if output_dir == "":
         output_dir = create_log_folder(prefix=output_dir_prefix, date_str=date_str)
