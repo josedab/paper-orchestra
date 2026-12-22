@@ -66,6 +66,7 @@ def test_parse_json_keeps_latex_written_with_one_backslash():
         r"Use \(\nabla f\) or \[\nabla g\]",
         r"The gradient \nabla f, then \noindent",
         r"\begin{equation}\nabla_\theta L = 0\end{equation}",
+        r"Color it with \textcolor{red}{x} after \newcommand{\R}{x}",
     ],
 )
 def test_parse_json_reads_a_latex_command_as_latex(text):
@@ -114,6 +115,7 @@ def test_parse_json_rejects_a_string_that_decodes_to_a_control_character(reply):
         ("I'm sorry, but I can't help with that.", None),
         ("```latex\nunclosed", None),
         ("```latex\n\\section{partial}\n```json\n{}", None),
+        ("```latex\n\\section{partial}\n```json\n{}\n```", None),
         ("```latex\n  \n```", None),
     ],
 )

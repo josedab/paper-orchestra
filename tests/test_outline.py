@@ -98,6 +98,13 @@ def test_an_outline_the_pipeline_can_use_is_valid(outline):
         edited((("plotting_plan",), [{**PLANNED_FIGURE, "figure_id": " "}])),
         edited(
             (
+                ("section_plan", 0, "subsection"),
+                VALID_OUTLINE["section_plan"][0]["subsections"],
+            ),
+            (("section_plan", 0, "subsections"), REMOVED),
+        ),
+        edited(
+            (
                 ("plotting_plan",),
                 [
                     {**PLANNED_FIGURE, "figure_id": "Fig A"},
@@ -117,6 +124,7 @@ def test_an_outline_the_pipeline_can_use_is_valid(outline):
         "only_blank_search_entries",
         "figure_without_id",
         "blank_figure_id",
+        "mis_keyed_subsections",
         "figure_ids_naming_one_file",
     ],
 )

@@ -10,7 +10,10 @@ import pytest
 from conftest import PLANNED_FIGURE, VALID_OUTLINE
 
 from methods import paper_writer, paper_writer_with_plotting
+from methods.agents.outline_agent import OutlineAgent
+from methods.outline import Outline
 from utils import llm
+from utils.llm import _core
 
 MIS_KEYED_OUTLINE = {
     "plotting_plan": [],
@@ -240,6 +243,36 @@ def test_a_mis_keyed_outline_fails_at_step_1_and_is_never_journaled(
     assert list(report["stages"]) == ["outline"]
     assert report["stages"]["outline"]["state"] == "failed"
     assert "intro_related_work_plan" in report["stages"]["outline"]["error"]
+
+
+def test_an_outline_reply_that_never_validates_fails_step_1_after_every_send(
+    fake_agents, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    sent = []
+
+    class Provider:
+        def complete(self, model, request):
+            sent.append(request.response_schema)
+            return json.dumps(MIS_KEYED_OUTLINE)
+
+    entry = _core.ProviderEntry(
+        frozenset({llm.Capability.RESPONSE_SCHEMA}), lambda: Provider
+    )
+    monkeypatch.setitem(_core.PROVIDERS, "gemini", entry)
+    monkeypatch.setattr(_core, "_instances", {})
+    monkeypatch.setattr(_core, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(paper_writer, "OutlineAgent", OutlineAgent)
+
+    assert not paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert sent == [Outline] * (3 * _core.ATTEMPTS)
+    assert not (run_dir / "outline_v0.json").exists()
+    assert not (run_dir / "stage_journal.json").exists()
+    assert fake_agents.counts["HybridLiteratureAgent"] == 0
+    outline = run_report(run_dir)["stages"]["outline"]
+    assert outline["state"] == "failed"
+    assert "intro_related_work_plan" in outline["error"]
 
 
 def test_resume_writes_again_an_invalid_outline_an_earlier_run_kept(
