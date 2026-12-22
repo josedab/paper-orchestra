@@ -87,11 +87,43 @@ def _search_results(body) -> list | None:
     return None
 
 
+def s2_search(params: dict, headers: dict, timeout: float) -> tuple[list, int]:
+    for retries in range(len(BACKOFF_S) + 1):
+        try:
+            rsp = requests.get(
+                "https://api.semanticscholar.org/graph/v1/paper/search",
+                headers=headers,
+                params=params,
+                timeout=timeout,
+            )
+        except requests.RequestException as error:
+            kind, detail, retry_after = "error", f"{type(error).__name__}: {error}", 0.0
+        else:
+            if rsp.status_code == 200:
+                try:
+                    body = rsp.json()
+                except ValueError as error:
+                    raise SemanticScholarError(
+                        "error", retries, f"unreadable response: {error}"
+                    ) from error
+                results = _search_results(body)
+                if results is None:
+                    raise SemanticScholarError(
+                        "error", retries, f"unexpected response: {body!r:.200}"
+                    )
+                return results, retries
+            if rsp.status_code != 429 and rsp.status_code < 500:
+                raise SemanticScholarError("error", retries, f"HTTP {rsp.status_code}")
+            kind = "rate_limited" if rsp.status_code == 429 else "error"
+            detail, retry_after = f"HTTP {rsp.status_code}", _retry_after_s(rsp)
+        if retries == len(BACKOFF_S) or retry_after > MAX_WAIT_S:
+            raise SemanticScholarError(kind, retries, detail)
+        _sleep(max(BACKOFF_S[retries], retry_after))
+
+
 def s2_title_search(
     title_query: str, year_hint: int = None, cutoff_date: str = None
 ) -> S2Match | S2Miss:
-    headers = {"X-API-KEY": S2_API_KEY} if S2_API_KEY else {}
-
     def is_date_valid(p_date, p_year, cutoff_str):
         if not cutoff_str:
             return True
@@ -114,41 +146,15 @@ def s2_title_search(
         except Exception:
             return True
 
-    for retries in range(len(BACKOFF_S) + 1):
-        try:
-            rsp = requests.get(
-                "https://api.semanticscholar.org/graph/v1/paper/search",
-                headers=headers,
-                params={
-                    "query": title_query,
-                    "limit": 3,
-                    "fields": "title,authors,venue,year,abstract,citationCount,journal,publicationDate",
-                },
-                timeout=5,
-            )
-        except requests.RequestException as error:
-            kind, detail, retry_after = "error", f"{type(error).__name__}: {error}", 0.0
-        else:
-            if rsp.status_code == 200:
-                try:
-                    body = rsp.json()
-                except ValueError as error:
-                    raise SemanticScholarError(
-                        "error", retries, f"unreadable response: {error}"
-                    ) from error
-                results = _search_results(body)
-                if results is None:
-                    raise SemanticScholarError(
-                        "error", retries, f"unexpected response: {body!r:.200}"
-                    )
-                break
-            if rsp.status_code != 429 and rsp.status_code < 500:
-                raise SemanticScholarError("error", retries, f"HTTP {rsp.status_code}")
-            kind = "rate_limited" if rsp.status_code == 429 else "error"
-            detail, retry_after = f"HTTP {rsp.status_code}", _retry_after_s(rsp)
-        if retries == len(BACKOFF_S) or retry_after > MAX_WAIT_S:
-            raise SemanticScholarError(kind, retries, detail)
-        _sleep(max(BACKOFF_S[retries], retry_after))
+    results, retries = s2_search(
+        {
+            "query": title_query,
+            "limit": 3,
+            "fields": "title,authors,venue,year,abstract,citationCount,journal,publicationDate",
+        },
+        headers={"X-API-KEY": S2_API_KEY} if S2_API_KEY else {},
+        timeout=5,
+    )
 
     best_match = None
     highest_ratio = 0

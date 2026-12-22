@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from utils.pdf_utils import load_paper
 from utils import llm
 from autoraters.prompts.sxs_quality_prompts import sxs_lit_review_quality_system_prompt
+from autoraters.replies import is_rated_pair, parse_verdict
 
 # Global lock for file writing
 FILE_LOCK = threading.Lock()
@@ -41,7 +42,7 @@ def rate_sxs_lit_review(
                 [prompt],
                 system=sxs_lit_review_quality_system_prompt,
                 temperature=0.0,
-                parse=llm.parse_json,
+                parse=parse_verdict,
             )
             succeed = True
             return response
@@ -214,7 +215,7 @@ def perform_sxs_lit_review_batch(
             p1 = os.path.join(project_folder_1, pid, rel_path_1)
             p2 = os.path.join(project_folder_2, pid, rel_path_2)
             if os.path.exists(p1) and os.path.exists(p2):
-                if pid not in current_results:
+                if not is_rated_pair(current_results.get(pid)):
                     common_ids.append((pid, p1, p2))
                 else:
                     print(f"[{pid}] Already rated. Skipping.", flush=True)
@@ -222,6 +223,7 @@ def perform_sxs_lit_review_batch(
     print(f"Found {len(common_ids)} overlapping papers to evaluate.", flush=True)
 
     max_workers = 3
+    failed = set()
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = []
         for pid, p1, p2 in common_ids:
@@ -240,10 +242,12 @@ def perform_sxs_lit_review_batch(
 
         for future in as_completed(futures):
             try:
-                future.result()
+                paper_id, rated = future.result()
             except llm.ConfigError:
                 executor.shutdown(wait=False, cancel_futures=True)
                 raise
+            if not rated:
+                failed.add(paper_id)
 
     wins_5pt = 0
     leaning_wins_5pt = 0
@@ -260,7 +264,8 @@ def perform_sxs_lit_review_batch(
     for pid, res in current_results.items():
         if pid == "_summary_stats":
             continue
-        if not isinstance(res, dict) or "category_5pt" not in res:
+        if not is_rated_pair(res):
+            failed.add(pid)
             continue
 
         cat_5 = res["category_5pt"]
@@ -290,6 +295,7 @@ def perform_sxs_lit_review_batch(
         "exp1_name": exp1_name,
         "exp2_name": exp2_name,
         "total_valid_evals": valid_evals,
+        "failed_evals": len(failed),
         "five_point": {
             "wins": wins_5pt,
             "leaning_wins": leaning_wins_5pt,
@@ -320,6 +326,7 @@ def perform_sxs_lit_review_batch(
     print("ENHANCED SxS LITERATURE REVIEW QUALITY EVALUATION SUMMARY", flush=True)
     print("=" * 50, flush=True)
     print(f"Total Evaluated: {valid_evals}", flush=True)
+    print(f"Failed Pairs (not counted): {len(failed)}", flush=True)
     print(f"--- 5-Point Scale ---", flush=True)
     print(
         f"[{exp1_name}] Wins: {wins_5pt} ({stats['five_point']['win_rate']:.1%})",

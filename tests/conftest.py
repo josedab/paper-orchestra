@@ -141,7 +141,7 @@ def openai_wire(hermetic, monkeypatch):
     import httpx2
     import openai
 
-    recorder = SimpleNamespace(requests=[])
+    recorder = SimpleNamespace(requests=[], reply_text=REPLY_TEXT)
     transport = httpx2.MockTransport(lambda request: _openai_reply(recorder, request))
     make_client = openai.OpenAI
 
@@ -208,7 +208,7 @@ def _openai_reply(recorder, request):
 
     body = json.loads(request.content)
     recorder.requests.append(_shrink(body))
-    message = {"role": "assistant", "content": REPLY_TEXT}
+    message = {"role": "assistant", "content": recorder.reply_text}
     completion = {
         "id": "chatcmpl-wire",
         "object": "chat.completion",

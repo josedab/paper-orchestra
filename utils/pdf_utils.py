@@ -141,25 +141,8 @@ def extract_reference_from_pdf_text(
 def get_paper_references_from_pdf(
     pdf_path: str, model_name: str = "gemini-3.1-pro-preview"
 ):
-    try:
-        paper_text = load_paper(pdf_path)
-        reference_text = extract_reference_from_pdf_text(
-            paper_text, model_name=model_name
-        )
-        if reference_text:
-            return reference_text
-        else:
-            print(
-                f"Method 2: Failed to extract references from {pdf_path}.\nReturn None for refernces."
-            )
-    except (llm.ConfigError, llm.CallFailed):
-        raise
-    except Exception as e:
-        print(
-            f"Method 2: Failed to extract references from {pdf_path} due to {str(e)}.\nReturn None for refernces."
-        )
-
-    return None
+    paper_text = load_paper(pdf_path)
+    return extract_reference_from_pdf_text(paper_text, model_name=model_name)
 
 
 def compile_latex(cwd, pdf_file, texfile_name="template", timeout=30):

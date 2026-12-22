@@ -25,6 +25,16 @@ pytestmark = pytest.mark.usefixtures("hermetic")
 
 MODEL = "gemini-3.1-pro-preview"
 CUTOFF = "2024-10"
+PRIORITIES = '{"1": "P0", "2": "P1"}'
+VERDICT = '{"comparison_justification": "Paper 1 is clearer.", "winner": "paper_1"}'
+LIT_REVIEW = json.dumps(
+    {
+        "axis_scores": {
+            axis: {"score": 50} for axis in lit_review_quality.AxisScores.model_fields
+        },
+        "overall_score": 50,
+    }
+)
 # Fixed bytes instead of PIL output, because the goldens hash image bytes and
 # Pillow's PNG encoder output changed in Pillow 11.1 (zlib-ng).
 GRID_PAGES = [
@@ -292,6 +302,7 @@ def test_review(gemini_wire, golden, case, reviewers, calls):
 
 
 def test_sxs_paper(gemini_wire, golden, tmp_path):
+    gemini_wire.reply_text = VERDICT
     first, second = tmp_path / "first.pdf", tmp_path / "second.pdf"
     first.write_bytes(PDF)
     second.write_bytes(PDF.replace(b"612 792", b"595 842"))
@@ -322,6 +333,7 @@ def test_reference_extraction(gemini_wire, golden):
 
 
 def test_citation_priorities(gemini_wire, golden, tmp_path):
+    gemini_wire.reply_text = PRIORITIES
     evaluator = ReferenceF1V1Evaluator(
         api_key=None, log_folder=str(tmp_path), model_name=MODEL
     )
@@ -331,6 +343,7 @@ def test_citation_priorities(gemini_wire, golden, tmp_path):
 
 
 def test_lit_review_rating(gemini_wire, golden, tmp_path):
+    gemini_wire.reply_text = LIT_REVIEW
     pdf = tmp_path / "paper.pdf"
     pdf.write_bytes(PDF)
     lit_review_quality.rate_single_paper(str(pdf), model_name=MODEL)
@@ -339,6 +352,7 @@ def test_lit_review_rating(gemini_wire, golden, tmp_path):
 
 
 def test_sxs_lit_review(gemini_wire, golden):
+    gemini_wire.reply_text = VERDICT
     sxs_lit_review_quality.rate_sxs_lit_review("text one", "text two", model_name=MODEL)
     assert len(gemini_wire.requests) == 1
     golden("gemini/sxs_lit_review", gemini_wire.requests)

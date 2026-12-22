@@ -17,11 +17,12 @@ import os
 import tqdm
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pydantic import BaseModel, Field
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from utils import llm
+from autoraters.replies import parse_reply, reports_failure
 from autoraters.prompts.lit_review_quality_prompts import (
     lit_review_quality_system_prompt,
 )
@@ -48,10 +49,69 @@ class PaperReview(BaseModel):
     )
 
 
+Score = Annotated[float, Field(ge=0, le=100, strict=True)]
+
+
+class AxisScore(BaseModel):
+    score: Score
+
+
+class AxisScores(BaseModel):
+    coverage_and_completeness: AxisScore
+    relevance_and_focus: AxisScore
+    critical_analysis_and_synthesis: AxisScore
+    positioning_and_novelty: AxisScore
+    organization_and_writing: AxisScore
+    citation_practices_and_rigor: AxisScore
+
+
+class LitReviewScores(BaseModel):
+    axis_scores: AxisScores
+    overall_score: Score
+
+    def scores(self) -> dict[str, float]:
+        return {"overall_score": self.overall_score} | {
+            axis: value.score for axis, value in self.axis_scores
+        }
+
+
+class LegacyLitReviewScores(BaseModel):
+    clarity: AxisScore
+    technical_depth: AxisScore
+    connectivity: AxisScore
+    presentation: AxisScore
+    overall_quality_score: Score
+
+    def scores(self) -> dict[str, float]:
+        return {"overall_score": self.overall_quality_score} | {
+            axis: value.score for axis, value in self if isinstance(value, AxisScore)
+        }
+
+
 # --- END STRUCTURED OUTPUT SCHEMA ---
 
 # Global lock for file writing
 FILE_LOCK = threading.Lock()
+
+
+def _parse_review(text: str) -> dict | None:
+    review = parse_reply(text)
+    try:
+        LitReviewScores.model_validate(review)
+    except ValidationError:
+        return None
+    return review
+
+
+def _scores(rating) -> dict[str, float] | None:
+    if not isinstance(rating, dict) or reports_failure(rating):
+        return None
+    for model in (LitReviewScores, LegacyLitReviewScores):
+        try:
+            return model.model_validate(rating).scores()
+        except ValidationError:
+            pass
+    return None
 
 
 def rate_single_paper(
@@ -79,7 +139,7 @@ def rate_single_paper(
                 [llm.Pdf(pdf_bytes), "Rate this paper."],
                 system=sys_instruct,
                 temperature=0.0,
-                parse=llm.parse_json,
+                parse=_parse_review,
             )
             succeed = True
             return review
@@ -109,12 +169,14 @@ def _process_and_save_single_paper(
     Helper function to run inside the thread.
     It rates the paper and immediately saves it to disk using a lock.
     """
-    lit_rating = rate_single_paper(
-        paper_path, avg_citation_count=avg_citation_count, model_name=model_name
-    )
-
-    if not lit_rating:
-        return paper_id, False
+    try:
+        lit_rating = rate_single_paper(
+            paper_path, avg_citation_count=avg_citation_count, model_name=model_name
+        ) or {"failed": "No valid rating."}
+    except llm.ConfigError:
+        raise
+    except Exception as error:
+        lit_rating = {"failed": f"{type(error).__name__}: {error}"}
 
     lit_rating["pdf_path"] = paper_path
 
@@ -124,7 +186,7 @@ def _process_and_save_single_paper(
         with open(output_json_path, "w") as f:
             json.dump(current_ratings_dict, f, indent=4)
 
-    return paper_id, True
+    return paper_id, "failed" not in lit_rating
 
 
 def perform_batch_rating(
@@ -151,7 +213,7 @@ def perform_batch_rating(
 
     papers_to_process = {}
     for paper_id, paper_path in paper_path_dict.items():
-        if paper_id in all_lit_ratings:
+        if _scores(all_lit_ratings.get(paper_id)) is not None:
             continue
         papers_to_process[paper_id] = paper_path
 
@@ -263,6 +325,7 @@ def print_literature_review_stats(file_path):
         return
 
     total_papers = 0
+    failed_evaluations = 0
     total_overall_score_sum = 0
     axis_data = {}
 
@@ -270,48 +333,34 @@ def print_literature_review_stats(file_path):
         if paper_id == "overall_metrics":
             continue
 
+        scores = _scores(paper_content)
+        if scores is None:
+            failed_evaluations += 1
+            continue
+
         total_papers += 1
-        total_overall_score_sum += paper_content.get(
-            "overall_score", paper_content.get("overall_quality_score", 0)
-        )
-
-        axis_scores_dict = paper_content.get("axis_scores", {})
-
-        if not axis_scores_dict:
-            for key in ["clarity", "technical_depth", "connectivity", "presentation"]:
-                if (
-                    key in paper_content
-                    and isinstance(paper_content[key], dict)
-                    and "score" in paper_content[key]
-                ):
-                    if key not in axis_data:
-                        axis_data[key] = []
-                    axis_data[key].append(paper_content[key]["score"])
-        else:
-            for axis_name, axis_details in axis_scores_dict.items():
-                score = axis_details.get("score")
-                if score is not None:
-                    if axis_name not in axis_data:
-                        axis_data[axis_name] = []
-                    axis_data[axis_name].append(score)
-
-    if total_papers == 0:
-        print("No papers found in the JSON file.")
-        return
+        total_overall_score_sum += scores.pop("overall_score")
+        for axis_name, score in scores.items():
+            axis_data.setdefault(axis_name, []).append(score)
 
     print("=" * 60)
     print(f"LITERATURE REVIEW EVALUATION STATS")
-    print(f"Total Papers Processed: {total_papers}")
+    print(f"Papers Scored: {total_papers}")
+    print(f"Failed Evaluations (not averaged): {failed_evaluations}")
     print("=" * 60)
-    print(f"{'Metric / Axis':<45} | {'Avg Score'}")
-    print("-" * 60)
 
-    overall_metrics = {}
+    overall_metrics = {
+        "scored_papers": total_papers,
+        "failed_evaluations": failed_evaluations,
+    }
 
-    avg_overall = total_overall_score_sum / total_papers
-    print(f"{'Overall Score':<45} | {avg_overall:.2f}")
-    overall_metrics["overall_score"] = avg_overall
-    print("-" * 60)
+    if total_papers:
+        print(f"{'Metric / Axis':<45} | {'Avg Score'}")
+        print("-" * 60)
+        avg_overall = total_overall_score_sum / total_papers
+        print(f"{'Overall Score':<45} | {avg_overall:.2f}")
+        overall_metrics["overall_score"] = avg_overall
+        print("-" * 60)
 
     for axis_name in sorted(axis_data.keys()):
         scores_list = axis_data[axis_name]

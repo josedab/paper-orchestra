@@ -14,12 +14,12 @@
 
 import re
 import os
-import requests
 import json
 import time
 import os.path as osp
-from typing import List, Dict, Any
+from typing import Annotated, List, Dict, Any
 from joblib import Parallel, delayed  # type: ignore
+from pydantic import BaseModel, Field, ValidationError
 from tqdm import tqdm
 
 import concurrent.futures
@@ -28,7 +28,9 @@ from threading import Lock
 from utils.pdf_utils import get_paper_references_from_pdf, load_paper
 from utils.common_utils import create_log_folder
 from utils.content_parsing_utils import extract_paper_title_from_citation
+from utils.scholar_utils import S2_API_KEY, SemanticScholarError, s2_search
 from utils import llm
+from autoraters.replies import parse_reply
 
 from dotenv import load_dotenv  # type: ignore
 
@@ -36,9 +38,6 @@ dot_file = os.path.join(os.path.dirname(__file__), "../.env")
 load_dotenv(dot_file)
 
 DATASET_DIR = os.path.join(os.path.dirname(__file__), "../datasets")
-
-S2_API_KEY = os.getenv("SEMANTIC_SCHOLAR_API_KEY")
-print(f"Semantic Scholar API key: {'Set' if S2_API_KEY else 'Not Set'}")
 
 PRIORITY_PROMPT = """You are an expert academic reviewer. Read the following paper text and analyze its references.
 Your goal is to categorize the provided references into two priorities:
@@ -71,6 +70,48 @@ Example output:
 """
 
 
+def _parse_priorities(text: str, count: int) -> List[str] | None:
+    reply = parse_reply(text)
+    if reply is None:
+        return None
+    priorities = [reply.get(str(number)) for number in range(1, count + 1)]
+    if any(priority not in ("P0", "P1") for priority in priorities):
+        return None
+    return priorities
+
+
+Ratio = Annotated[float, Field(ge=0, le=1, strict=True)]
+Count = Annotated[int, Field(ge=0, strict=True)]
+
+
+class CitationCounts(BaseModel):
+    ground_truth_ids_all: Count
+    ground_truth_ids_p0: Count
+    ground_truth_ids_p1: Count
+    generated_ids_all: Count
+    matches_overall: Count
+    matches_p0: Count
+    matches_p1: Count
+
+
+class CitationMetrics(BaseModel):
+    overall_precision: Ratio
+    overall_recall: Ratio
+    overall_f1: Ratio
+    p0_recall: Ratio
+    p1_recall: Ratio
+    counts: CitationCounts
+
+
+def _scored_metrics(entry) -> CitationMetrics | None:
+    try:
+        return CitationMetrics.model_validate(
+            entry.get("metrics") if isinstance(entry, dict) else None
+        )
+    except ValidationError:
+        return None
+
+
 class ReferenceF1V1Evaluator:
     def __init__(
         self,
@@ -78,8 +119,6 @@ class ReferenceF1V1Evaluator:
         log_folder: str = None,
         model_name: str = "gemini-3.1-pro-preview",
     ):
-        # Semantic Scholar API endpoint
-        self.S2_SEARCH_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
         self.headers = {"X-API-KEY": api_key} if api_key else {}
         self.model_name = model_name
 
@@ -115,29 +154,20 @@ class ReferenceF1V1Evaluator:
         if not paper_title:
             return None
 
-        params = {"query": paper_title, "limit": 1, "fields": "paperId,title"}
-
-        try:
-            response = requests.get(
-                self.S2_SEARCH_URL, headers=self.headers, params=params, timeout=20
+        papers, retries = s2_search(
+            {"query": paper_title, "limit": 1, "fields": "paperId,title"},
+            headers=self.headers,
+            timeout=20,
+        )
+        if not papers:
+            return None
+        paper = papers[0]
+        paper_id = paper.get("paperId") if isinstance(paper, dict) else None
+        if not isinstance(paper_id, str) or not paper_id:
+            raise SemanticScholarError(
+                "error", retries, f"record without a paper id: {paper!r:.200}"
             )
-
-            if response.status_code == 200:
-                data = response.json()
-                if data["total"] > 0 and data["data"]:
-                    return {
-                        "fetched_paper_id": data["data"][0]["paperId"],
-                        "fetched_paper_title": data["data"][0]["title"],
-                    }
-            elif response.status_code == 429:
-                print("Rate limit hit. Sleeping for 2 seconds...")
-                time.sleep(2)
-                return self._fetch_paper_id(paper_title)
-
-        except Exception as e:
-            print(f"Error fetching ID for ref: {paper_title}... -> {e}")
-
-        return None
+        return {"fetched_paper_id": paper_id, "fetched_paper_title": paper.get("title")}
 
     def _get_ids_for_ref_list(self, ref_list: List[str], filler: str = "-1"):
         """
@@ -169,7 +199,7 @@ class ReferenceF1V1Evaluator:
 
     def _get_citation_priorities(
         self, paper_text: str, cleaned_refs: List[str]
-    ) -> Dict[str, str]:
+    ) -> List[str]:
         """
         Uses LLM to classify references into P0 or P1.
         """
@@ -181,12 +211,12 @@ class ReferenceF1V1Evaluator:
         prompt = PRIORITY_PROMPT.format(
             paper_text=paper_text, references_str=references_str
         )
-        parsed_priorities = llm.generate(
-            self.model_name, [prompt], temperature=0.0, parse=llm.parse_json
+        return llm.generate(
+            self.model_name,
+            [prompt],
+            temperature=0.0,
+            parse=lambda text: _parse_priorities(text, len(cleaned_refs)),
         )
-        if not parsed_priorities:
-            print("Warning: LLM returned empty or invalid priority JSON.")
-        return parsed_priorities
 
     def process_text_to_data(
         self, raw_text: str, tag: str = "na", paper_text: str = None
@@ -203,10 +233,9 @@ class ReferenceF1V1Evaluator:
             ref_titles, filler=filler_val
         )
 
-        priorities = {}
+        priorities = ["P1"] * len(ref_list)
         if paper_text is not None:
             print("Calling LLM to classify citation priorities...")
-            # Map 1-indexed strictly to the extracted ref_list length
             start_llm = time.time()
             priorities = self._get_citation_priorities(paper_text, ref_list)
             end_llm = time.time()
@@ -218,9 +247,7 @@ class ReferenceF1V1Evaluator:
         p1_ids = set()
 
         for idx in range(len(ref_list)):
-            priority = (
-                priorities.get(str(idx + 1), "P1") if priorities else "P1"
-            )  # Default to P1 if no priority provided or missing
+            priority = priorities[idx]
 
             pid = ids_list[idx]
             if pid and pid != filler_val:
@@ -387,7 +414,7 @@ def get_citation_f1_metrics(
         gt_references_text = get_paper_references_from_pdf(
             original_pdf, model_name=model_name
         )
-        if gt_references_text is None:
+        if not gt_references_text:
             raise RuntimeError(
                 f"Could not extract references from the ground-truth PDF {original_pdf}."
             )
@@ -413,10 +440,6 @@ def get_citation_f1_metrics(
     gen_references_text = get_paper_references_from_pdf(
         generated_pdf, model_name=model_name
     )
-    if gen_references_text is None:
-        print("Error: Could not extract text from Generated PDF.")
-        gen_references_text = ""
-
     gen_data = evaluator.process_text_to_data(gen_references_text, tag="gen")
 
     # --- 3. Compare ---
@@ -558,8 +581,8 @@ def generate_gt_citations_batch(
                 )
                 print(f"[{paper_num}] Finished get_paper_references_from_pdf.")
 
-                if gt_references_text is None:
-                    print(f"Error: Could not extract text from {pdf_path}")
+                if not gt_references_text:
+                    print(f"Error: Could not extract references from {pdf_path}")
                     return
 
                 print(
@@ -688,7 +711,7 @@ def review_citation_f1_batch(
     def process_review_paper(paper_id: str):
         try:
             with results_lock:
-                if paper_id in all_results:
+                if _scored_metrics(all_results.get(paper_id)) is not None:
                     print(f"Skipping already processed paper '{paper_id}'.")
                     return
 
@@ -751,6 +774,11 @@ def review_citation_f1_batch(
             raise
         except Exception as e:
             print(f"Error processing paper '{paper_id}': {e}")
+            with results_lock:
+                all_results[paper_id] = {
+                    "paper_id": paper_id,
+                    "failed": f"{type(e).__name__}: {e}",
+                }
             return
 
     print(f"Starting parallel review execution with {max_workers} thread workers...")
@@ -782,31 +810,14 @@ def analyze_citation_metrics(json_file_path: str):
     with open(json_file_path, "r") as f:
         json_data = json.load(f)
 
-    # Metrics we want to track
-    # Main metrics (0-1 range)
-    score_keys = [
-        "overall_precision",
-        "overall_recall",
-        "overall_f1",
-        "p0_recall",
-        "p1_recall",
-    ]
-
-    # Count metrics (integers)
-    count_keys = [
-        "ground_truth_ids_all",
-        "ground_truth_ids_p0",
-        "ground_truth_ids_p1",
-        "generated_ids_all",
-        "matches_overall",
-        "matches_p0",
-        "matches_p1",
-    ]
+    score_keys = [key for key in CitationMetrics.model_fields if key != "counts"]
+    count_keys = list(CitationCounts.model_fields)
 
     sums = {key: 0.0 for key in score_keys}
     count_sums = {key: 0.0 for key in count_keys}
 
     valid_papers_count = 0
+    failed_evaluations = 0
 
     print(f"Loading data from {json_file_path}...")
 
@@ -814,46 +825,47 @@ def analyze_citation_metrics(json_file_path: str):
         if paper_id == "overall_metrics":
             continue
 
-        metrics = data.get("metrics")
-        if not metrics:
+        metrics = _scored_metrics(data)
+        if metrics is None:
+            failed_evaluations += 1
             continue
 
         valid_papers_count += 1
 
         for key in score_keys:
-            sums[key] += metrics.get(key, 0.0)
+            sums[key] += getattr(metrics, key)
 
-        counts_dict = metrics.get("counts", {})
         for key in count_keys:
-            count_sums[key] += counts_dict.get(key, 0)
-
-    if valid_papers_count == 0:
-        print("No papers found with metrics.")
-        return
+            count_sums[key] += getattr(metrics.counts, key)
 
     print(f"\nAggregated Results over {valid_papers_count} papers:")
+    print(f"Failed evaluations (not averaged): {failed_evaluations}")
     print("=" * 60)
 
-    print(f"{'Metric':<30} | {'Average':<10}")
-    print("-" * 60)
+    overall_metrics = {
+        "scored_papers": valid_papers_count,
+        "failed_evaluations": failed_evaluations,
+    }
 
-    overall_metrics = {}
+    if valid_papers_count:
+        print(f"{'Metric':<30} | {'Average':<10}")
+        print("-" * 60)
 
-    for key in score_keys:
-        avg = sums[key] / valid_papers_count
-        label = key.replace("_", " ").title()
-        print(f"{label:<30} | {avg:.4f}")
-        overall_metrics[key] = avg
+        for key in score_keys:
+            avg = sums[key] / valid_papers_count
+            label = key.replace("_", " ").title()
+            print(f"{label:<30} | {avg:.4f}")
+            overall_metrics[key] = avg
 
-    print("-" * 60)
-    overall_metrics["counts"] = {}
-    for key in count_keys:
-        avg = count_sums[key] / valid_papers_count
-        label = key.replace("_", " ").title()
-        print(f"{label:<30} | {avg:.2f}")
-        overall_metrics["counts"][key] = avg
+        print("-" * 60)
+        overall_metrics["counts"] = {}
+        for key in count_keys:
+            avg = count_sums[key] / valid_papers_count
+            label = key.replace("_", " ").title()
+            print(f"{label:<30} | {avg:.2f}")
+            overall_metrics["counts"][key] = avg
 
-    print("=" * 60)
+        print("=" * 60)
 
     json_data["overall_metrics"] = overall_metrics
     with open(json_file_path, "w") as f:
