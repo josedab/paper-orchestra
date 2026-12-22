@@ -186,7 +186,14 @@ _UNLOCKED_PACKAGES = set(
     "algpseudocode algorithm2e subcaption xcolor".split()
 )
 _OPTIONLESS_PACKAGES = {"graphicx"}
-_USEPACKAGE = re.compile(r"\\usepackage\s*(\[[^\]]*\])?\s*\{([^{}]*)\}")
+_JOIN = "\ue000"
+# TeX skips spaces and joined comment lines between a command and its argument.
+_BLANKS = " \t\n" + _JOIN
+_GAP = f"[\\s{_JOIN}]*"
+_ENVIRONMENT_NAME = re.compile(_GAP + r"\{([^{}]*)\}")
+_USEPACKAGE = re.compile(
+    r"\\usepackage" + _GAP + r"(\[[^\]]*\])?" + _GAP + r"\{([^{}]*)\}"
+)
 _LABEL = re.compile(r"\\label\s*\{([^{}]*)\}")
 _LEADING_LABELS = re.compile(r"^(?:\s*\\label\s*\{[^{}]*\})+")
 _CITE_COMMAND = re.compile(
@@ -207,7 +214,7 @@ _GRAPHICS_EXTENSIONS = (
 )
 _TAIL_COMMANDS = {"bibliography", "bibliographystyle", "printbibliography", "appendix"}
 _BIBLIOGRAPHY_COMMAND = re.compile(
-    r"\\(bibliographystyle|bibliography)\s*\{([^{}]*)\}|\\printbibliography\b"
+    r"\\(bibliographystyle|bibliography)" + _GAP + r"\{([^{}]*)\}|\\printbibliography\b"
 )
 
 
@@ -237,10 +244,12 @@ class _Document:
     def __init__(self, text: str):
         self.text = text
         self.live = _mask_comments_and_verbatim(text)
-        begin = re.search(r"\\begin\s*\{document\}", self.live)
+        begin = re.search(r"\\begin" + _GAP + r"\{document\}", self.live)
         self.begin = begin.start() if begin else len(self.live)
         self.body_start = begin.end() if begin else len(self.live)
-        end = re.compile(r"\\end\s*\{document\}").search(self.live, self.body_start)
+        end = re.compile(r"\\end" + _GAP + r"\{document\}").search(
+            self.live, self.body_start
+        )
         self.end = end.start() if end else len(self.live)
         self.live = self.live[: self.end]
         self.structure = _structure_problems(self, begin is not None, end is not None)
@@ -273,7 +282,6 @@ class _Section:
     title: str
 
 
-_JOIN = "\ue000"
 _INERT = str.maketrans({char: chr(0xE001 + i) for i, char in enumerate("\\{}%$&#^_~")})
 _URL_COMMANDS = {"url", "path", "nolinkurl", "href"}
 
@@ -351,7 +359,7 @@ def _mask_comments_and_verbatim(text: str) -> str:
             elif name in _URL_COMMANDS:
                 index = url(name, index)
             elif name == "begin":
-                environment = re.compile(r"\s*\{([^{}]*)\}").match(text, index)
+                environment = _ENVIRONMENT_NAME.match(text, blank(index))
                 if environment and environment.group(1) in _OPAQUE_ENVIRONMENTS:
                     end = text.find(
                         f"\\end{{{environment.group(1)}}}", environment.end()
@@ -375,7 +383,7 @@ def _inner(text: str, bounds: _Bounds) -> str:
 
 
 def _braced_group(text: str, index: int) -> _Bounds | None:
-    while index < len(text) and text[index] in " \t\n":
+    while index < len(text) and text[index] in _BLANKS:
         index += 1
     if index >= len(text) or text[index] != "{":
         return None
@@ -396,7 +404,7 @@ def _braced_group(text: str, index: int) -> _Bounds | None:
 
 
 def _bracketed_option(text: str, index: int) -> _Bounds | None:
-    while index < len(text) and text[index] in " \t\n":
+    while index < len(text) and text[index] in _BLANKS:
         index += 1
     if index >= len(text) or text[index] != "[":
         return None
@@ -420,7 +428,7 @@ def _mandatory_argument(text: str, index: int) -> _Bounds | None:
     group = _braced_group(text, index)
     if group is not None:
         return group
-    while index < len(text) and text[index] in " \t\n":
+    while index < len(text) and text[index] in _BLANKS:
         index += 1
     if index >= len(text):
         return None
@@ -459,7 +467,7 @@ def _structure_problems(
             if word is None:
                 index += 2
                 continue
-            name = re.compile(r"\s*\{([^{}]*)\}").match(live, word.end())
+            name = _ENVIRONMENT_NAME.match(live, word.end())
             if word.group(1) in ("begin", "end") and name and index > document.begin:
                 environment = name.group(1)
                 if environment == "document":
@@ -536,7 +544,7 @@ def _top_level_regions(
                 continue
             name, after = word.group(1), word.end()
             if name in ("begin", "end"):
-                environment = re.compile(r"\s*\{([^{}]*)\}").match(live, after)
+                environment = _ENVIRONMENT_NAME.match(live, after)
                 if environment is not None:
                     label = environment.group(1)
                     if name == "begin":
@@ -1226,7 +1234,7 @@ def _content_tokens(
             continue
         name, index = word.group(1), word.end()
         if name in ("begin", "end"):
-            environment = re.compile(r"\s*\{([^{}]*)\}").match(text, index)
+            environment = _ENVIRONMENT_NAME.match(text, index)
             if environment is None:
                 tokens.append(("cmd", name))
                 continue
