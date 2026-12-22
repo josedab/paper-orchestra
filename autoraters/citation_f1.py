@@ -17,8 +17,9 @@ import os
 import json
 import time
 import os.path as osp
-from typing import List, Dict, Any
+from typing import Annotated, List, Dict, Any
 from joblib import Parallel, delayed  # type: ignore
+from pydantic import BaseModel, Field, ValidationError
 from tqdm import tqdm
 
 import concurrent.futures
@@ -77,6 +78,38 @@ def _parse_priorities(text: str, count: int) -> List[str] | None:
     if any(priority not in ("P0", "P1") for priority in priorities):
         return None
     return priorities
+
+
+Ratio = Annotated[float, Field(ge=0, le=1, strict=True)]
+Count = Annotated[int, Field(ge=0, strict=True)]
+
+
+class CitationCounts(BaseModel):
+    ground_truth_ids_all: Count
+    ground_truth_ids_p0: Count
+    ground_truth_ids_p1: Count
+    generated_ids_all: Count
+    matches_overall: Count
+    matches_p0: Count
+    matches_p1: Count
+
+
+class CitationMetrics(BaseModel):
+    overall_precision: Ratio
+    overall_recall: Ratio
+    overall_f1: Ratio
+    p0_recall: Ratio
+    p1_recall: Ratio
+    counts: CitationCounts
+
+
+def _scored_metrics(entry) -> CitationMetrics | None:
+    try:
+        return CitationMetrics.model_validate(
+            entry.get("metrics") if isinstance(entry, dict) else None
+        )
+    except ValidationError:
+        return None
 
 
 class ReferenceF1V1Evaluator:
@@ -678,7 +711,7 @@ def review_citation_f1_batch(
     def process_review_paper(paper_id: str):
         try:
             with results_lock:
-                if all_results.get(paper_id, {}).get("metrics"):
+                if _scored_metrics(all_results.get(paper_id)) is not None:
                     print(f"Skipping already processed paper '{paper_id}'.")
                     return
 
@@ -777,26 +810,8 @@ def analyze_citation_metrics(json_file_path: str):
     with open(json_file_path, "r") as f:
         json_data = json.load(f)
 
-    # Metrics we want to track
-    # Main metrics (0-1 range)
-    score_keys = [
-        "overall_precision",
-        "overall_recall",
-        "overall_f1",
-        "p0_recall",
-        "p1_recall",
-    ]
-
-    # Count metrics (integers)
-    count_keys = [
-        "ground_truth_ids_all",
-        "ground_truth_ids_p0",
-        "ground_truth_ids_p1",
-        "generated_ids_all",
-        "matches_overall",
-        "matches_p0",
-        "matches_p1",
-    ]
+    score_keys = [key for key in CitationMetrics.model_fields if key != "counts"]
+    count_keys = list(CitationCounts.model_fields)
 
     sums = {key: 0.0 for key in score_keys}
     count_sums = {key: 0.0 for key in count_keys}
@@ -810,19 +825,18 @@ def analyze_citation_metrics(json_file_path: str):
         if paper_id == "overall_metrics":
             continue
 
-        metrics = data.get("metrics")
-        if not metrics:
+        metrics = _scored_metrics(data)
+        if metrics is None:
             failed_evaluations += 1
             continue
 
         valid_papers_count += 1
 
         for key in score_keys:
-            sums[key] += metrics.get(key, 0.0)
+            sums[key] += getattr(metrics, key)
 
-        counts_dict = metrics.get("counts", {})
         for key in count_keys:
-            count_sums[key] += counts_dict.get(key, 0)
+            count_sums[key] += getattr(metrics.counts, key)
 
     print(f"\nAggregated Results over {valid_papers_count} papers:")
     print(f"Failed evaluations (not averaged): {failed_evaluations}")

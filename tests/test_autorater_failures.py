@@ -630,16 +630,7 @@ def test_a_batch_where_every_evaluation_failed_still_writes_its_summary(
 
 @pytest.mark.parametrize(
     "stored_metrics",
-    [
-        None,
-        pytest.param(
-            {"error": "no verdict"},
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="stored citation metrics are checked only for truthiness",
-            ),
-        ),
-    ],
+    [None, {"error": "no verdict"}],
     ids=["empty", "not_metrics"],
 )
 def test_a_citation_f1_rerun_retries_a_paper_without_valid_metrics(
@@ -665,9 +656,6 @@ def test_a_citation_f1_rerun_retries_a_paper_without_valid_metrics(
     ) == (1.0, 1, 0)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="stored citation metrics are checked only for truthiness"
-)
 @pytest.mark.parametrize(
     "bad_metrics",
     [{"error": "no verdict"}, {**METRICS, "overall_f1": "1.0"}],
