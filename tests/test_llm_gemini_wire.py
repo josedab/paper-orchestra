@@ -177,6 +177,12 @@ def test_refinement_run(gemini_wire, golden, paper, tmp_path, monkeypatch, fake_
     monkeypatch.setattr(
         content_refinement_agent, "pdf_to_grid_images", lambda pdf_path, output_dir: []
     )
+    draft = Path(paper.template).read_text()
+    monkeypatch.setattr(
+        content_refinement_agent,
+        "compare_versions",
+        lambda first, second, log, model_name: "B" if first == draft else "A",
+    )
     agent = _refinement_agent(paper, tmp_path)
     agent._get_peer_review = lambda pdf_path, label: ({"Overall": 5}, 5.0)
     agent._get_formatting_review = lambda pdf_path, label: {
@@ -187,6 +193,24 @@ def test_refinement_run(gemini_wire, golden, paper, tmp_path, monkeypatch, fake_
     agent.run(paper.template)
     assert len(gemini_wire.requests) == 2, "refinement call and format-fix call"
     golden("gemini/refinement_run", gemini_wire.requests)
+
+
+def test_refinement_judge(gemini_wire, golden, paper):
+    gemini_wire.reply_text = json.dumps(
+        {"reasoning": "B names the logged accuracy.", "winner": "B"}
+    )
+    draft = Path(paper.template).read_text()
+
+    winner = content_refinement_agent.compare_versions(
+        draft,
+        draft.replace("Method}", "Methods}"),
+        Path(paper.experimental_log).read_text(),
+        MODEL,
+    )
+
+    assert winner == "B"
+    assert len(gemini_wire.requests) == 1
+    golden("gemini/refinement_judge", gemini_wire.requests)
 
 
 def test_format_repair(gemini_wire, paper, tmp_path, monkeypatch, fake_tex):
@@ -401,8 +425,11 @@ TEST_FOR_EACH_CALL = {
     ): ("test_refinement_run",),
     (
         "methods/agents/content_refinement_agent.py",
-        "ContentRefinementAgent.run",
+        "ContentRefinementAgent._refine",
     ): ("test_refinement_run", "test_format_repair"),
+    ("methods/agents/content_refinement_agent.py", "compare_versions"): (
+        "test_refinement_judge",
+    ),
     (
         "utils/paper_banana_utils.py",
         "retrieve_few_shot_examples",

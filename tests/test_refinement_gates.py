@@ -76,6 +76,11 @@ def refine(
         lambda pdf_path: pdf_path.rsplit("/", 1)[-1],
     )
     monkeypatch.setattr(content_refinement_agent, "perform_review_agentreview", review)
+    monkeypatch.setattr(
+        content_refinement_agent,
+        "compare_versions",
+        lambda first, second, log, model_name: "B" if first == draft else "A",
+    )
     work_dir = tmp_path / "work"
     work_dir.mkdir()
     (work_dir / "references.bib").write_text("@article{Hu2022Lora, title={LoRA}}\n")
@@ -120,7 +125,7 @@ def test_a_candidate_that_fails_a_gate_gets_one_repair_turn_naming_the_problems(
     assert UNKNOWN_KEY in revisions[1]
     assert reviewed == ["initial_draft.pdf", "refined_paper_v1.pdf"]
     assert agent.current_tex == REVISED
-    assert agent.worklogs["v1"]["outcome"] == "ACCEPTED_SCORE_INCREASE"
+    assert agent.worklogs["v1"]["outcome"] == "ACCEPTED_JUDGE_PREFERRED"
 
 
 def test_a_candidate_that_fails_again_is_discarded_with_a_worklog_outcome(

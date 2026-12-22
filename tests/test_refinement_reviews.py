@@ -57,6 +57,9 @@ def run_refinement(
         "pdf_to_grid_images": lambda pdf, output_dir: [],
         "load_paper": lambda pdf_path: "paper text",
         "perform_review_agentreview": review,
+        "compare_versions": lambda first, second, log, model_name: (
+            "B" if first == DRAFT else "A"
+        ),
     }.items():
         monkeypatch.setattr(content_refinement_agent, name, stub)
     monkeypatch.setattr(content_refinement_agent.llm, "generate", generate)
@@ -75,14 +78,26 @@ def run_refinement(
     return agent
 
 
+def counts(agent):
+    return {
+        key: agent.outcome.details[key]
+        for key in (
+            "reviews_failed",
+            "revisions_attempted",
+            "revisions_rejected",
+            "revisions_accepted",
+        )
+    }
+
+
 @pytest.mark.parametrize(
     "reviews, outcomes",
     [
         ([UNAVAILABLE, GOOD], []),
         ([{"Soundness": 3}, GOOD], []),
         ([UNAVAILABLE, UNAVAILABLE], []),
-        ([GOOD, UNAVAILABLE], ["REJECTED_NO_VERDICT"]),
-        ([GOOD, {"Overall": 11, "Soundness": 4}], ["REJECTED_NO_VERDICT"]),
+        ([GOOD, UNAVAILABLE], ["REJECTED_REVIEW_FAILED"]),
+        ([GOOD, {"Overall": 11, "Soundness": 4}], ["REJECTED_REVIEW_FAILED"]),
     ],
     ids=[
         "baseline_fails",
@@ -99,10 +114,10 @@ def test_a_failed_review_never_accepts_a_revision(
 
     assert [entry["outcome"] for entry in agent.worklogs.values()] == outcomes
     assert agent.current_tex == DRAFT
-    assert agent.outcome.details == {
+    assert counts(agent) == {
         "reviews_failed": 1,
         "revisions_attempted": len(outcomes),
-        "revisions_rejected": 0,
+        "revisions_rejected": len(outcomes),
         "revisions_accepted": 0,
     }
 
@@ -135,7 +150,7 @@ def test_an_invalid_ensemble_score_never_accepts_a_revision(
     )
 
     assert [entry["outcome"] for entry in agent.worklogs.values()] == [
-        "REJECTED_NO_VERDICT"
+        "REJECTED_REVIEW_FAILED"
     ]
     assert agent.current_tex == DRAFT
     assert agent.outcome.details["reviews_failed"] == 1
@@ -155,26 +170,6 @@ def test_the_ensemble_averages_only_valid_ratings(monkeypatch):
     review = agent_review.perform_review_agentreview("paper text", "gemini:fake")
 
     assert review == {"Overall": 4, "Soundness": 3, "Clarity": 3}
-
-
-@pytest.mark.parametrize(
-    "candidate, outcome",
-    [
-        ({"Overall": 5, "Soundness": 2, "Clarity": 9}, "REJECTED_DEGRADATION"),
-        ({"Overall": 5, "Soundness": 4}, "ACCEPTED_NEUTRAL_IMPROVEMENT"),
-    ],
-    ids=["invalid_sub_axis", "missing_sub_axis"],
-)
-def test_a_tie_compares_only_sub_axes_valid_in_both_reviews(
-    tmp_path, monkeypatch, candidate, outcome
-):
-    agent = run_refinement(
-        tmp_path,
-        monkeypatch,
-        [{"Overall": 5, "Soundness": 3, "Clarity": 2}, candidate],
-    )
-
-    assert [entry["outcome"] for entry in agent.worklogs.values()] == [outcome]
 
 
 @pytest.mark.parametrize(
@@ -319,7 +314,7 @@ def test_uncompilable_revisions_and_formatting_fixes_are_degraded(
         "revision 3 was discarded: REJECTED_GATES:compile",
         "formatting fix was discarded: REJECTED_GATES:compile",
     )
-    assert agent.outcome.details == {
+    assert counts(agent) == {
         "reviews_failed": 0,
         "revisions_attempted": 3,
         "revisions_rejected": 3,

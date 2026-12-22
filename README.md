@@ -88,6 +88,7 @@ python paper_writing_cli.py \
 *   `--resume`: Reuse the stages that a previous run in `--output_dir` completed. A stage whose inputs or settings changed runs again, along with the stages that depend on it. Requires `--output_dir`. `--research_cutoff` defaults to the current month, so pass the first run's value when resuming in a later month or every stage reruns.
 *   `--writer_model_name`: LLM for writer and literature agents.
 *   `--reflection_model_name`: LLM for reflection agents.
+*   `--reviewer_model_name`: LLM that reviews each refinement round and judges whether a revision beats the version it replaces. A revision is kept only when this model prefers it in both presentation orders, after reading both versions and the experimental log. If you leave it out, a Gemini reflection model is judged by `gemini-3-flash-preview`, and any other reflection model judges itself. For a judge from another model family, pass one, such as `copilot:claude-sonnet-5.5` for a GPT reflection model. When the reviewer and the reflection model are the same model, the run prints a warning and records in `run_report.json` that the judge was not independent.
 *   `--plotting_model_name`: LLM for the plotting agent.
 *   `--image_model_name`: Image generation model for diagrams. Only Gemini image models work here.
 
@@ -144,9 +145,12 @@ python paper_writing_cli.py \
   --latex_template_dir templates/cvpr2025 \
   --writer_model_name copilot:claude-opus-5.5 \
   --reflection_model_name copilot:gpt-6.3-astra \
+  --reviewer_model_name copilot:claude-sonnet-5.5 \
   --use_plotting true \
   --plotting_model_name copilot:claude-sonnet-5.5
 ```
+
+The reviewer is a Claude model, so a model from another family judges the GPT reflection model's revisions.
 
 Leave `--image_model_name` on its Gemini default. Copilot models cannot generate images, so with a `copilot:` image model each diagram fails before it calls a model, and the plots still come out.
 

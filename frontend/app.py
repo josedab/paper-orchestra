@@ -33,7 +33,7 @@ import zipfile
 from streamlit.runtime.scriptrunner import add_script_run_ctx
 import signal
 import ctypes
-from frontend_utils import send_notification_email
+from frontend_utils import final_content_version, send_notification_email
 
 load_dotenv()
 
@@ -41,6 +41,8 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from methods.paper_writer import write_single_paper
 from utils.pdf_utils import pdf_to_grid_images
+
+MODELS = ["gemini-3.1-pro-preview", "gemini-3-flash-preview"]
 
 st.set_page_config(
     page_title="Paper Orchestra - AI Paper Writer",
@@ -142,9 +144,8 @@ def render_sidebar():
         except Exception as exception_object:
             st.sidebar.error(f"Error loading example: {exception_object}")
 
-    models = ["gemini-3.1-pro-preview", "gemini-3-flash-preview"]
     selected_model = st.sidebar.selectbox(
-        "Select Model", models, disabled=st.session_state.locked
+        "Select Model", MODELS, disabled=st.session_state.locked
     )
 
     templates = ["cvpr2025", "iclr2025"]
@@ -349,6 +350,8 @@ def handle_live_execution(
                 selected_model,
                 "--reflection_model_name",
                 selected_model,
+                "--reviewer_model_name",
+                next(model for model in MODELS if model != selected_model),
                 "--idea_filename",
                 "idea_sparse.md",
                 "--experimental_log_filename",
@@ -929,8 +932,14 @@ else:
                                 f"Content Refinement {version_key.upper()}"
                             ):
                                 st.write(f"**Outcome:** {entry.get('outcome')}")
-                                st.write(f"**Total Gain:** {entry.get('total_gain')}")
-                                st.write(f"**Total Drop:** {entry.get('total_drop')}")
+                                judge = entry.get("judge", {})
+                                st.write(f"**Judge:** {judge.get('reviewer_model')}")
+                                st.write(
+                                    f"**Old shown first:** {judge.get('old_first')}"
+                                )
+                                st.write(
+                                    f"**New shown first:** {judge.get('new_first')}"
+                                )
 
                                 if "scores_before" in entry and "scores_after" in entry:
                                     st.markdown("**Scores:**")
@@ -960,18 +969,7 @@ else:
                                     f"download_content_{version_key}",
                                 )
 
-                    final_selected_version = next(
-                        (
-                            f"V{entry['round']}"
-                            for entry in worklog_data.values()
-                            if entry.get("outcome")
-                            in [
-                                "ACCEPTED_SCORE_INCREASE",
-                                "ACCEPTED_NEUTRAL_IMPROVEMENT",
-                            ]
-                        ),
-                        "V0 (Initial)",
-                    )
+                    final_selected_version = final_content_version(worklog_data)
 
                     format_worklog_path = os.path.join(
                         st.session_state.run_directory,

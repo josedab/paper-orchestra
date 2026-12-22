@@ -60,6 +60,11 @@ def main():
         help="LLM for reflection agents.",
     )
     parser.add_argument(
+        "--reviewer_model_name",
+        default=None,
+        help="LLM that reviews each refinement round and judges whether a revision beats the version it replaces. Defaults to gemini-3-flash-preview for a Gemini reflection model and to the reflection model itself otherwise.",
+    )
+    parser.add_argument(
         "--research_cutoff",
         default=None,
         help="Year-Month cutoff date for literature review (e.g., 2024-11). If not provided, defaults to current Year-Month.",
@@ -163,6 +168,7 @@ def main():
             experimental_log_filename=args.experimental_log_filename,
             writer_model_name=args.writer_model_name,
             reflection_model_name=args.reflection_model_name,
+            reviewer_model_name=args.reviewer_model_name,
             research_cutoff=args.research_cutoff,
             use_plotting=args.use_plotting,
             plotting_model_name=args.plotting_model_name,

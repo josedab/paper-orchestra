@@ -425,6 +425,7 @@ def fake_agents(monkeypatch):
             model_name="gemini-3.1-pro-preview",
             max_reflections=3,
             work_dir="./paper_workspace",
+            reviewer_model_name=None,
         ):
             self.work_dir = Path(work_dir)
 
