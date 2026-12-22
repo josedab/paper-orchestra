@@ -185,7 +185,7 @@ _UNLOCKED_PACKAGES = set(
     "amssymb amsthm amsfonts mathtools bm nicefrac algorithm algorithmic "
     "algpseudocode algorithm2e subcaption xcolor".split()
 )
-_OPTIONLESS_PACKAGES = {"graphicx"}
+_OPTIONLESS_PACKAGES = {"adjustbox", "graphicx"}
 _JOIN = "\ue000"
 # TeX skips spaces and joined comment lines between a command and its argument.
 _BLANKS = " \t\n" + _JOIN
@@ -784,8 +784,10 @@ def _locked_preamble(
         return []
     allowed = (
         ", except that new \\usepackage lines may load "
-        + ", ".join(sorted(_UNLOCKED_PACKAGES | _OPTIONLESS_PACKAGES))
-        + ", and graphicx only without options"
+        + ", ".join(sorted(_UNLOCKED_PACKAGES))
+        + " with or without options, and "
+        + " or ".join(sorted(_OPTIONLESS_PACKAGES))
+        + " only without options"
         if new_packages
         else ""
     )
@@ -1047,7 +1049,13 @@ _TOKEN = re.compile(
     r"(?P<num>(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)|(?P<word>[^\W\d_]\w*)|(?P<sym>\S)"
 )
 _FLOATS = {"figure", "figure*", "table", "table*"}
-_WRAPPER_ENVIRONMENTS = {"center", "flushleft", "flushright"}
+# Environments that only place their content, with the operands they read.
+_WRAPPER_ENVIRONMENTS = {
+    "center": "",
+    "flushleft": "",
+    "flushright": "",
+    "adjustbox": "m",
+}
 _TABLE_OPERANDS = {
     "tabular": "om",
     "tabular*": "mom",
@@ -1106,6 +1114,7 @@ _LAYOUT_OPERANDS = {
     "midrule": "o",
     "bottomrule": "o",
     "addlinespace": "o",
+    "adjustbox": "m",
 }
 _LAYOUT_LENGTHS = set(
     "tabcolsep arraycolsep textfloatsep dbltextfloatsep floatsep dblfloatsep "
@@ -1253,6 +1262,8 @@ def _content_tokens(
                 inner, _ = _content_tokens(text[start:end], figure, detach_floats=False)
                 floats[(label.rstrip("*"), tuple(inner))] += 1
             elif label in _WRAPPER_ENVIRONMENTS or label in _FLOATS:
+                if name == "begin":
+                    index = _skip(text, index, _WRAPPER_ENVIRONMENTS.get(label, ""))
                 continue
             elif label in _TABLE_OPERANDS:
                 if name == "begin":
