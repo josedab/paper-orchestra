@@ -86,6 +86,20 @@ class SectionPlan(BaseModel):
 
     section_title: str
     subsections: list[SubsectionPlan] = Field(default_factory=list)
+    content_bullets: list[str] = Field(default_factory=list, exclude=True)
+    citation_hints: list[str] = Field(default_factory=list, exclude=True)
+
+    @model_validator(mode="after")
+    def _plan_an_undivided_section(self) -> "SectionPlan":
+        if self.content_bullets or self.citation_hints:
+            undivided = SubsectionPlan(
+                subsection_title=self.section_title,
+                content_bullets=self.content_bullets,
+                citation_hints=self.citation_hints,
+            )
+            self.subsections.insert(0, undivided)
+            self.content_bullets, self.citation_hints = [], []
+        return self
 
 
 class Outline(BaseModel):

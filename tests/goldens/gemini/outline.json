@@ -197,6 +197,20 @@
           "SectionPlan": {
             "additionalProperties": false,
             "properties": {
+              "citation_hints": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Citation Hints",
+                "type": "array"
+              },
+              "content_bullets": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Content Bullets",
+                "type": "array"
+              },
               "section_title": {
                 "title": "Section Title",
                 "type": "string"
