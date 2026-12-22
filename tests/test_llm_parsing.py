@@ -67,6 +67,7 @@ def test_parse_json_keeps_latex_written_with_one_backslash():
         r"The gradient \nabla f, then \noindent",
         r"\begin{equation}\nabla_\theta L = 0\end{equation}",
         r"Color it with \textcolor{red}{x} after \newcommand{\R}{x}",
+        r"Minimize \norm{w} with \nicefrac{1}{2}",
     ],
 )
 def test_parse_json_reads_a_latex_command_as_latex(text):
@@ -88,6 +89,14 @@ def test_parse_json_reads_a_latex_command_as_latex(text):
         ('{"reason": "Accuracy\\tHigh"}', {"reason": "Accuracy\tHigh"}),
         ('{"note": "see below\\ne.g. this"}', {"note": "see below\ne.g. this"}),
         ('{"note": "steps:\\ni) first"}', {"note": "steps:\ni) first"}),
+        (
+            '{"note": "We save $5 per run\\nand $10 overall"}',
+            {"note": "We save $5 per run\nand $10 overall"},
+        ),
+        (
+            '{"eq": "\\\\begin{align}\\nL &= 1\\n\\\\end{align}"}',
+            {"eq": "\\begin{align}\nL &= 1\n\\end{align}"},
+        ),
     ],
 )
 def test_parse_json_keeps_json_escapes_that_are_not_latex(reply, parsed):
@@ -116,6 +125,7 @@ def test_parse_json_rejects_a_string_that_decodes_to_a_control_character(reply):
         ("```latex\nunclosed", None),
         ("```latex\n\\section{partial}\n```json\n{}", None),
         ("```latex\n\\section{partial}\n```json\n{}\n```", None),
+        ("```latex\n\\section{partial}\n``` json\n{}\n```", None),
         ("```latex\n  \n```", None),
     ],
 )
