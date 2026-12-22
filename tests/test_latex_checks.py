@@ -714,3 +714,48 @@ def test_a_column_operand_that_prints_nothing_is_layout(name, spec, multicolumn)
     candidate = three_column_table(name, spec, multicolumn)
 
     assert check(original, candidate, stage="format") == ()
+
+
+TABULAR = "\\begin{tabular}{lrr}\nA & 2 & 5 \\\\\nB & 7 & 9 \\\\\n\\end{tabular}"
+
+
+def with_layout(name, layout, table=TABULAR):
+    return section_draft(name).replace(
+        "We mask most adapter weights.", layout.replace("TABLE", table)
+    )
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "\\begin{table}[t]\n\\caption{Score change.}\nTABLE\n\\end{table}",
+        "\\paragraph{Training.}\nTABLE",
+    ],
+    ids=["after_caption", "after_paragraph"],
+)
+def test_a_scoped_size_after_a_command_argument_is_layout(name, layout):
+    original = with_layout(name, layout)
+    candidate = with_layout(name, layout, "{\\small\n" + TABULAR + "\n}")
+
+    assert check(original, candidate, stage="format") == ()
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("\\multirow{2}{*}{Ours}", "\\multirow{2}{*}Ours"),
+        ("\\caption[Short]{Ours}", "\\caption[Short]Ours"),
+        ("\\caption*{Ours}", "\\caption*Ours"),
+    ],
+    ids=["third_argument", "after_option", "after_star"],
+)
+def test_every_argument_of_a_command_keeps_its_boundary(name, old, new):
+    original = with_layout(name, "\\begin{table}[t]\nTABLE\nOLD\n\\end{table}")
+
+    problems = check(
+        original.replace("OLD", old), original.replace("OLD", new), stage="format"
+    )
+
+    assert found(problems) == [("format_content", "float_tokens")] * 2
