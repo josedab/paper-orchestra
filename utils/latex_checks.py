@@ -1144,7 +1144,7 @@ _ARGUMENT_COUNTS = {
         "href textcolor colorbox parbox texorpdfstring setcounter addtocounter".split(),
         2,
     ),
-    **dict.fromkeys(["fcolorbox", "multirow"], 3),
+    "fcolorbox": 3,
 }
 
 
@@ -1347,6 +1347,15 @@ def _content_tokens(
                 tokens.append(("num", _normal(_inner(text, count))))
                 tokens += _column_material(_inner(text, spec), figure)
                 index = spec.after
+            pending = 1
+        elif name == "multirow":
+            # \multirow[pos]{rows}[struts]{width}[shift]{text} keeps its row
+            # span and text; the rest places the cell.
+            tokens.append(("cmd", name))
+            span = _mandatory_argument(text, _skip_options(text, index, 1))
+            if span is not None:
+                tokens.append(("num", _normal(_inner(text, span))))
+                index = _skip(text, span.after, "omo")
             pending = 1
         else:
             tokens.append(("cmd", name))
