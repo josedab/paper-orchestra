@@ -1049,13 +1049,13 @@ _TOKEN = re.compile(
     r"(?P<num>(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)|(?P<word>[^\W\d_]\w*)|(?P<sym>\S)"
 )
 _FLOATS = {"figure", "figure*", "table", "table*"}
-# Environments that only place their content, with the operands they read.
-_WRAPPER_ENVIRONMENTS = {
-    "center": "",
-    "flushleft": "",
-    "flushright": "",
-    "adjustbox": "m",
-}
+_WRAPPER_ENVIRONMENTS = {"center", "flushleft", "flushright", "adjustbox"}
+# adjustbox keys that only size or place the box. Any other key, such as
+# caption, label or discard, can change what prints.
+_ADJUSTBOX_LAYOUT_KEYS = set(
+    "max width,max height,max totalheight,width,height,totalheight,scale,"
+    "keepaspectratio,center,left,right,valign,raise,margin,padding".split(",")
+)
 _TABLE_OPERANDS = {
     "tabular": "om",
     "tabular*": "mom",
@@ -1114,7 +1114,6 @@ _LAYOUT_OPERANDS = {
     "midrule": "o",
     "bottomrule": "o",
     "addlinespace": "o",
-    "adjustbox": "m",
 }
 _LAYOUT_LENGTHS = set(
     "tabcolsep arraycolsep textfloatsep dbltextfloatsep floatsep dblfloatsep "
@@ -1262,8 +1261,9 @@ def _content_tokens(
                 inner, _ = _content_tokens(text[start:end], figure, detach_floats=False)
                 floats[(label.rstrip("*"), tuple(inner))] += 1
             elif label in _WRAPPER_ENVIRONMENTS or label in _FLOATS:
-                if name == "begin":
-                    index = _skip(text, index, _WRAPPER_ENVIRONMENTS.get(label, ""))
+                if name == "begin" and label == "adjustbox":
+                    kept, index = _adjustbox_keys(text, index)
+                    tokens += kept
                 continue
             elif label in _TABLE_OPERANDS:
                 if name == "begin":
@@ -1359,6 +1359,9 @@ def _content_tokens(
                 tokens += _column_material(_inner(text, spec), figure)
                 index = spec.after
             pending = 1
+        elif name == "adjustbox":
+            kept, index = _adjustbox_keys(text, index)
+            tokens += kept
         elif name == "multirow":
             # \multirow[pos]{rows}[struts]{width}[shift]{text} keeps its row
             # span and text; the rest places the cell.
@@ -1375,6 +1378,31 @@ def _content_tokens(
                 index += 1
             pending = _ARGUMENT_COUNTS.get(name, 1)
     return tokens, floats
+
+
+def _adjustbox_keys(text: str, index: int) -> tuple[list[_Token], int]:
+    """The tokens of an adjustbox key list. Sizing and placement keys are
+    layout, and every other key counts with its value."""
+    keys = _mandatory_argument(text, index)
+    if keys is None:
+        return [], index
+    kept = [
+        ("option", _normal(item))
+        for item in _top_level_items(_inner(text, keys))
+        if _normal(item.split("=", 1)[0]) not in _ADJUSTBOX_LAYOUT_KEYS
+    ]
+    return kept, keys.after
+
+
+def _top_level_items(text: str) -> list[str]:
+    """The comma-separated items of a key list, with braced values kept whole."""
+    items, depth, start = [], 0, 0
+    for position, character in enumerate(text):
+        depth += {"{": 1, "}": -1}.get(character, 0)
+        if character == "," and depth == 0:
+            items.append(text[start:position])
+            start = position + 1
+    return [item for item in [*items, text[start:]] if item.strip()]
 
 
 def _column_material(spec: str, figure: Callable[[str], str]) -> list[_Token]:
