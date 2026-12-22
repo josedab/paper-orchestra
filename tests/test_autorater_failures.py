@@ -43,6 +43,22 @@ def lit_review(overall=90, **axis_scores):
     return json.dumps({"axis_scores": scores, "overall_score": overall})
 
 
+METRICS = {
+    "overall_precision": 1.0,
+    "overall_recall": 1.0,
+    "overall_f1": 1.0,
+    "p0_recall": 1.0,
+    "p1_recall": 0.0,
+    "counts": {
+        "ground_truth_ids_all": 1,
+        "ground_truth_ids_p0": 1,
+        "ground_truth_ids_p1": 0,
+        "generated_ids_all": 1,
+        "matches_overall": 1,
+        "matches_p0": 1,
+        "matches_p1": 0,
+    },
+}
 FAILED_REVIEW = json.dumps(
     {
         **json.loads(lit_review(overall=0, **dict.fromkeys(AXES, 0))),
@@ -612,8 +628,22 @@ def test_a_batch_where_every_evaluation_failed_still_writes_its_summary(
     }
 
 
-def test_a_citation_f1_rerun_retries_a_paper_without_metrics(
-    scholar, citation_steps, tmp_path
+@pytest.mark.parametrize(
+    "stored_metrics",
+    [
+        None,
+        pytest.param(
+            {"error": "no verdict"},
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="stored citation metrics are checked only for truthiness",
+            ),
+        ),
+    ],
+    ids=["empty", "not_metrics"],
+)
+def test_a_citation_f1_rerun_retries_a_paper_without_valid_metrics(
+    scholar, citation_steps, tmp_path, stored_metrics
 ):
     write_pdfs(
         tmp_path,
@@ -622,13 +652,43 @@ def test_a_citation_f1_rerun_retries_a_paper_without_metrics(
     )
     results_path = tmp_path / "citation_f1_results_gemini-3.1-pro-preview.json"
     results_path.write_text(
-        json.dumps({"paper1": {"paper_id": "paper1", "metrics": None}})
+        json.dumps({"paper1": {"paper_id": "paper1", "metrics": stored_metrics}})
     )
 
     citation_f1.review_citation_f1_batch(str(tmp_path), max_workers=1)
 
     summary = json.loads(results_path.read_text())["overall_metrics"]
-    assert (summary["scored_papers"], summary["failed_evaluations"]) == (1, 0)
+    assert (
+        summary["overall_f1"],
+        summary["scored_papers"],
+        summary["failed_evaluations"],
+    ) == (1.0, 1, 0)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="stored citation metrics are checked only for truthiness"
+)
+@pytest.mark.parametrize(
+    "bad_metrics",
+    [{"error": "no verdict"}, {**METRICS, "overall_f1": "1.0"}],
+    ids=["not_metrics", "text_f1"],
+)
+def test_citation_stats_leave_invalid_stored_metrics_out_of_the_average(
+    tmp_path, bad_metrics
+):
+    path = tmp_path / "results.json"
+    path.write_text(
+        json.dumps({"paper1": {"metrics": METRICS}, "paper2": {"metrics": bad_metrics}})
+    )
+
+    citation_f1.analyze_citation_metrics(str(path))
+
+    summary = json.loads(path.read_text())["overall_metrics"]
+    assert (
+        summary["overall_f1"],
+        summary["scored_papers"],
+        summary["failed_evaluations"],
+    ) == (1.0, 1, 1)
 
 
 def test_priorities_follow_the_reference_numbers_not_the_reply_order(
