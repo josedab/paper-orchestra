@@ -1024,7 +1024,9 @@ _LAYOUT_COMMANDS = set(
     "large Large LARGE huge Huge FloatBarrier toprule midrule bottomrule hline".split()
 )
 _LAYOUT_SYMBOLS = {"\\,", "\\!", "\\:", "\\;"}
-_WRAPPERS = set("textbf textit emph textrm textsf texttt textsc underline".split())
+_WRAPPERS = set(
+    "textbf textit emph textrm textsf texttt textsc underline mbox hbox".split()
+)
 _LAYOUT_OPERANDS = {
     "vspace": "*m",
     "hspace": "*m",
@@ -1101,8 +1103,9 @@ _Float = tuple[str, tuple[_Token, ...]]
 def _content_tokens(
     text: str, figure: Callable[[str], str], detach_floats: bool
 ) -> tuple[list[_Token], Counter[_Float]]:
-    tokens, floats, rows, index = [], Counter(), [], 0
+    tokens, floats, rows, groups, index = [], Counter(), [], [], 0
     inline_math, display_math, math_environments = False, False, 0
+    argument = False
     while index < len(text):
         character = text[index]
         in_math = inline_math or display_math or math_environments > 0
@@ -1110,9 +1113,23 @@ def _content_tokens(
             tokens.append(("sym", character))
             index += 1
             continue
-        if character.isspace() or character in "~{}":
+        if character == "{":
+            groups.append(argument)
+            if argument:
+                tokens.append(("sym", "{"))
+            argument = False
             index += 1
             continue
+        if character == "}":
+            argument = groups.pop() if groups else False
+            if argument:
+                tokens.append(("sym", "}"))
+            index += 1
+            continue
+        if character.isspace() or character == "~":
+            index += 1
+            continue
+        argument = False
         if character == "$":
             display = text[index : index + 2] == "$$"
             if display:
@@ -1158,7 +1175,11 @@ def _content_tokens(
                 continue
             elif label in _TABLE_OPERANDS:
                 if name == "begin":
-                    index = _skip(text, index, _TABLE_OPERANDS[label])
+                    index = _skip(text, index, _TABLE_OPERANDS[label][:-1])
+                    spec = _mandatory_argument(text, index)
+                    if spec is not None:
+                        tokens += _column_material(_inner(text, spec), figure)
+                        index = spec.after
                     rows.append(label)
                 elif rows:
                     rows.pop()
@@ -1236,9 +1257,47 @@ def _content_tokens(
             if key is not None:
                 tokens.append(("key", " ".join(_inner(text, key).split())))
                 index = key.after
+        elif name == "multicolumn":
+            tokens.append(("cmd", name))
+            count = _mandatory_argument(text, index)
+            spec = count and _mandatory_argument(text, count.after)
+            if spec is not None:
+                tokens.append(("num", _normal(_inner(text, count))))
+                tokens += _column_material(_inner(text, spec), figure)
+                index = spec.after
+            argument = True
         else:
             tokens.append(("cmd", name))
+            argument = True
     return tokens, floats
+
+
+def _column_material(spec: str, figure: Callable[[str], str]) -> list[_Token]:
+    """What a column spec prints: the @, !, > and < material. Alignment letters,
+    rules and widths are layout."""
+    tokens, index = [], 0
+    while index < len(spec):
+        character = spec[index]
+        group = _braced_group(spec, index + 1) if character in "@!<>*" else None
+        if character in "@!<>" and group is not None:
+            tokens.append(("column", character))
+            tokens += _content_tokens(_inner(spec, group), figure, False)[0]
+            index = group.after
+        elif character == "*" and group is not None:
+            body = _braced_group(spec, group.after)
+            count = _normal(_inner(spec, group))
+            if body is not None:
+                material = _column_material(_inner(spec, body), figure)
+                tokens += material * (int(count) if count.isdigit() else 1)
+            index = body.after if body is not None else group.after
+        elif character in "{[":
+            bounds = (_braced_group if character == "{" else _bracketed_option)(
+                spec, index
+            )
+            index = bounds.after if bounds is not None else index + 1
+        else:
+            index += 1
+    return tokens
 
 
 def _float_name(kind: str, tokens: tuple) -> str:
