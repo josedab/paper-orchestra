@@ -506,3 +506,82 @@ def test_an_iclr_draft_may_load_graphicx_for_its_figures_but_not_in_draft_mode()
     assert found(
         check(literature, draft_mode, stage="sections", files=["figures/plot.png"])
     ) == [("protected", "preamble")]
+
+
+def literature_draft(name):
+    return fill(
+        template(name),
+        Introduction="Adapters are cheap.",
+        **{"Related work": "Prior work is related."},
+    )
+
+
+def section_draft(name):
+    return fill(
+        literature_draft(name),
+        **{
+            key: value
+            for key, value in FILLED.items()
+            if key not in ("Introduction", "Related work")
+        },
+    )
+
+
+def without_section(source, title, until):
+    start = source.index(f"\\section{{{title}}}")
+    return source[:start] + source[source.index(until, start) :]
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_a_section_draft_may_not_delete_the_sections_it_had_to_fill(name):
+    draft = without_section(section_draft(name), "Methodology", "\\section{Conclusion}")
+    tail = "{\n    \\small" if name == "cvpr2025" else "%%%%%%%%% REFERENCES"
+    draft = without_section(draft, "Conclusion", tail)
+
+    problems = check(literature_draft(name), draft, stage="sections")
+
+    assert found(problems) == [("completeness", "missing")] * 3
+    assert {"Methodology", "Experiments", "Conclusion"} == {
+        title
+        for problem in problems
+        for title in ("Methodology", "Experiments", "Conclusion")
+        if f"'{title}'" in problem.message
+    }
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_a_section_may_be_renamed_only_when_its_label_stays(name):
+    renamed = section_draft(name).replace("\\section{Methodology}", "\\section{Method}")
+
+    assert check(literature_draft(name), renamed, stage="sections") == ()
+    unlabelled = renamed.replace("\\label{sec:method}\n", "")
+    assert found(check(literature_draft(name), unlabelled, stage="sections")) == [
+        ("completeness", "missing")
+    ]
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_a_written_appendix_is_protected_but_a_new_one_is_allowed(name):
+    appendix = "\\appendix\n\\section{Extra Results}\nThe mean is 2.\n\\end{document}"
+    original = literature_draft(name).replace("\\end{document}", appendix)
+    draft = section_draft(name).replace("\\end{document}", appendix)
+
+    assert check(original, draft, stage="sections") == ()
+    assert ("protected", "section") in found(
+        check(
+            original,
+            draft.replace("The mean is 2.", "The mean is 3."),
+            stage="sections",
+        )
+    )
+    assert ("protected", "section") in found(
+        check(
+            original,
+            draft.replace("\\section{Extra Results}\nThe mean is 2.\n", ""),
+            stage="sections",
+        )
+    )
+    added = draft.replace(
+        "\\end{document}", "\\section{Proofs}\nA proof.\n\\end{document}"
+    )
+    assert check(original, added, stage="sections") == ()
