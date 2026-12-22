@@ -141,7 +141,7 @@ def judge_revision(
 
 
 def _model_id(model_name: str) -> str:
-    return llm.parse_model(model_name).model.casefold()
+    return llm.parse_model(model_name).model.casefold().removeprefix("models/")
 
 
 class ContentRefinementAgent:
