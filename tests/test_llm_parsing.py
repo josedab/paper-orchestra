@@ -137,6 +137,7 @@ def test_parse_json_keeps_json_escapes_that_are_not_latex(reply, parsed):
         {"eq": "$1/x$\nat $x$"},
         {"note": "From $10.50 a\nat US$3 each"},
         {"note": "$5 per run\nat ($x$)"},
+        {"code": 'echo $USER\nat "$time"'},
         {"eq": "$\\theta + \\nabla f$ and \\textbf{x}"},
         ["line\r\nrest", '\u00e9 "quoted" / slash'],
     ],
@@ -233,6 +234,27 @@ def test_a_line_break_before_a_formula_leaves_its_dollar_unescaped():
 
 def test_parse_json_rejects_a_control_character_behind_a_repeated_key():
     assert llm.parse_json(json.dumps({"\b": "\x07", "\\b": 2})) is None
+
+
+def test_parse_json_rejects_an_ambiguous_value_behind_a_repeated_key():
+    assert llm.parse_json(r'{"x": "$\nu$", "x": 1}') is None
+
+
+def test_parse_json_checks_repeated_keys_in_linear_time():
+    depth = 320
+    reply = '{"x": 0, "x": ' * depth + "[0" + ",0" * 306 * depth + "]" + "}" * depth
+    started = time.perf_counter()
+    assert llm.parse_json(reply) is not None
+    assert time.perf_counter() - started < 0.5
+
+
+def test_a_fence_inside_a_json_string_is_never_a_candidate():
+    reply = 'A: {"s": "\n```json\n{}\n```\n"}'
+    assert llm.parse_json(reply) == {"s": "\n```json\n{}\n```\n"}
+
+
+def test_a_deeply_nested_fragment_never_crashes_the_parser():
+    assert llm.parse_json("{} " + "[" * 500 + "0" + "]" * 500) == {}
 
 
 def test_parse_json_rejects_a_control_character_hidden_behind_a_math_key():

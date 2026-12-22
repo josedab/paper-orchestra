@@ -354,6 +354,12 @@ def test_a_typed_parse_rejects_a_reply_with_a_corrupt_candidate(monkeypatch):
         llm.generate("gemini:m", "Find it.", parse=RootModel[dict])
 
 
+def test_a_typed_parse_tries_objects_before_citation_markers(monkeypatch):
+    fake_provider(monkeypatch, replies=['See [1]. {"Overall": 7}'])
+    parsed = llm.generate("gemini:m", "Review it.", parse=RootModel[dict | list])
+    assert parsed.root == {"Overall": 7}
+
+
 def test_a_typed_parse_tells_a_reply_without_json_from_json_null(monkeypatch):
     provider = fake_provider(monkeypatch, replies=["I can't help with that.", "null"])
     assert (
