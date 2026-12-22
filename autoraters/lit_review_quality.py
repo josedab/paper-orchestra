@@ -85,6 +85,10 @@ def rate_single_paper(
             return review
 
         except Exception as e:
+            if isinstance(e, llm.ConfigError) or (
+                isinstance(e, llm.CallFailed) and e.permanent
+            ):
+                raise
             print(
                 f"Error processing {paper_pdf_path}: {e}. Retrying [{cur_try + 1}/{max_retries}]..."
             )
@@ -182,6 +186,9 @@ def perform_batch_rating(
                 pid, success = future.result()
                 if not success:
                     print(f"Failed to rate paper: {pid}")
+            except llm.ConfigError:
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
             except Exception as exc:
                 print(f"Paper {paper_id} generated an exception: {exc}")
 

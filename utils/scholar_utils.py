@@ -19,6 +19,8 @@ import time
 from typing import List, Dict, Union, Optional
 from thefuzz import fuzz  # type: ignore
 import datetime
+import email.utils
+from dataclasses import dataclass
 
 from dotenv import load_dotenv  # type: ignore
 
@@ -27,13 +29,67 @@ load_dotenv(os.path.join(cur_dir, "../.env"))
 S2_API_KEY = os.environ.get("SEMANTIC_SCHOLAR_API_KEY")
 print(f"Semantic Scholar API key: {'Set' if S2_API_KEY else 'Not Set'}")
 
+BACKOFF_S = (1, 2, 4)
+MAX_WAIT_S = 30
+_sleep = time.sleep
+
 
 # --- SEMANTIC SCHOLAR UTILS ---
 
 
+@dataclass(frozen=True)
+class S2Match:
+    paper: dict
+    retries: int
+
+
+@dataclass(frozen=True)
+class S2Miss:
+    reason: str
+    retries: int
+
+
+class SemanticScholarError(RuntimeError):
+    def __init__(self, kind: str, retries: int, detail: str):
+        self.kind = kind
+        self.retries = retries
+        super().__init__(f"Semantic Scholar {kind} after {retries} retries: {detail}")
+
+
+def _retry_after_s(rsp) -> float:
+    value = rsp.headers.get("Retry-After")
+    if value is None:
+        return 0.0
+    try:
+        return max(float(value), 0.0)
+    except ValueError:
+        pass
+    try:
+        retry_at = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=datetime.timezone.utc)
+    return max(retry_at.timestamp() - time.time(), 0.0)
+
+
+def _search_results(body) -> list | None:
+    if not isinstance(body, dict):
+        return None
+    if "data" in body:
+        data = body["data"]
+        if data is None:
+            return []
+        return data if isinstance(data, list) else None
+    total = body.get("total")
+    if isinstance(total, (int, float)) and not isinstance(total, bool):
+        return []
+    return None
+
+
 def s2_title_search(
     title_query: str, year_hint: int = None, cutoff_date: str = None
-) -> Optional[Dict]:
+) -> S2Match | S2Miss:
     headers = {"X-API-KEY": S2_API_KEY} if S2_API_KEY else {}
 
     def is_date_valid(p_date, p_year, cutoff_str):
@@ -58,43 +114,63 @@ def s2_title_search(
         except Exception:
             return True
 
-    try:
-        rsp = requests.get(
-            "https://api.semanticscholar.org/graph/v1/paper/search",
-            headers=headers,
-            params={
-                "query": title_query,
-                "limit": 3,
-                "fields": "title,authors,venue,year,abstract,citationCount,journal,publicationDate",
-            },
-            timeout=5,
-        )
-        if rsp.status_code != 200:
-            return None
-        results = rsp.json().get("data", [])
-        if not results:
-            return None
+    for retries in range(len(BACKOFF_S) + 1):
+        try:
+            rsp = requests.get(
+                "https://api.semanticscholar.org/graph/v1/paper/search",
+                headers=headers,
+                params={
+                    "query": title_query,
+                    "limit": 3,
+                    "fields": "title,authors,venue,year,abstract,citationCount,journal,publicationDate",
+                },
+                timeout=5,
+            )
+        except requests.RequestException as error:
+            kind, detail, retry_after = "error", f"{type(error).__name__}: {error}", 0.0
+        else:
+            if rsp.status_code == 200:
+                try:
+                    body = rsp.json()
+                except ValueError as error:
+                    raise SemanticScholarError(
+                        "error", retries, f"unreadable response: {error}"
+                    ) from error
+                results = _search_results(body)
+                if results is None:
+                    raise SemanticScholarError(
+                        "error", retries, f"unexpected response: {body!r:.200}"
+                    )
+                break
+            if rsp.status_code != 429 and rsp.status_code < 500:
+                raise SemanticScholarError("error", retries, f"HTTP {rsp.status_code}")
+            kind = "rate_limited" if rsp.status_code == 429 else "error"
+            detail, retry_after = f"HTTP {rsp.status_code}", _retry_after_s(rsp)
+        if retries == len(BACKOFF_S) or retry_after > MAX_WAIT_S:
+            raise SemanticScholarError(kind, retries, detail)
+        _sleep(max(BACKOFF_S[retries], retry_after))
 
-        best_match = None
-        highest_ratio = 0
+    best_match = None
+    highest_ratio = 0
+    filtered_by_cutoff = False
 
-        for r in results:
-            if not r.get("title"):
-                continue
-            if not is_date_valid(r.get("publicationDate"), r.get("year"), cutoff_date):
-                continue
+    for r in results:
+        title = r.get("title") if isinstance(r, dict) else None
+        if not isinstance(title, str) or not title:
+            continue
 
-            ratio = fuzz.ratio(title_query.lower(), r["title"].lower())
-            if year_hint and r.get("year") == year_hint:
-                ratio += 10
+        ratio = fuzz.ratio(title_query.lower(), title.lower())
+        if year_hint and r.get("year") == year_hint:
+            ratio += 10
 
-            if ratio > highest_ratio:
-                highest_ratio = ratio
-                best_match = r
+        if not is_date_valid(r.get("publicationDate"), r.get("year"), cutoff_date):
+            filtered_by_cutoff = filtered_by_cutoff or ratio > 70
+            continue
 
-        if highest_ratio > 70:
-            return best_match
-        return None
-    except Exception as e:
-        print(f"      ⚠️ S2 Error for '{title_query}': {e}")
-        return None
+        if ratio > highest_ratio:
+            highest_ratio = ratio
+            best_match = r
+
+    if highest_ratio > 70:
+        return S2Match(best_match, retries)
+    return S2Miss("after_cutoff" if filtered_by_cutoff else "no_match", retries)

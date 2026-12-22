@@ -30,6 +30,7 @@ Output:
 """
 
 import json
+import os
 from typing import List, Dict
 
 from methods.prompts.section_writing_agent import section_writing_agent_prompt
@@ -64,18 +65,12 @@ class SectionWritingAgent:
         self.guidelines_path = guidelines_path
 
     def _read_file(self, file_path: str) -> str:
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                return f.read()
-        except FileNotFoundError:
-            return f"[Error: File {file_path} not found]"
+        with open(file_path, "r", encoding="utf-8") as f:
+            return f.read()
 
-    def _read_json(self, file_path: str) -> Dict:
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
-            return {}
+    def _read_json(self, file_path: str):
+        with open(file_path, "r", encoding="utf-8") as f:
+            return json.load(f)
 
     def _format_figures_context(self, figures_info: List[Dict]) -> str:
         """
@@ -127,41 +122,47 @@ class SectionWritingAgent:
     def run(self, output_path: str) -> str:
         print(f" > Agent {self.__class__.__name__} starting...")
 
-        try:
-            outline_content = self._read_file(self.outline_path)
-            template_content = self._read_file(self.template_path)
-            idea_content = self._read_file(self.idea_path)
-            log_content = self._read_file(self.experimental_log_path)
-            guidelines_content = self._read_file(self.guidelines_path)
+        outline_content = self._read_file(self.outline_path)
+        if not isinstance(json.loads(outline_content), dict):
+            raise ValueError(f"{self.outline_path} does not hold a JSON object")
+        template_content = self._read_file(self.template_path)
+        idea_content = self._read_file(self.idea_path)
+        log_content = self._read_file(self.experimental_log_path)
+        guidelines_content = self._read_file(self.guidelines_path)
 
-            citation_map = self._read_json(self.citation_map_path)
-            citation_library_content = self._format_citation_library(citation_map)
+        citation_map = self._read_json(self.citation_map_path)
+        if not isinstance(citation_map, dict):
+            raise ValueError(f"{self.citation_map_path} does not hold a JSON object")
+        citation_library_content = self._format_citation_library(citation_map)
 
-            figures_info = self._read_json(self.figures_info_path)
-            figures_content = self._format_figures_context(figures_info)
+        figures_info = (
+            self._read_json(self.figures_info_path)
+            if os.path.exists(self.figures_info_path)
+            else []
+        )
+        if not isinstance(figures_info, list) or not all(
+            isinstance(fig, dict) for fig in figures_info
+        ):
+            raise ValueError(
+                f"{self.figures_info_path} does not hold a list of objects"
+            )
+        figures_content = self._format_figures_context(figures_info)
 
-            import os
-
-            figures_dir = os.path.dirname(self.figures_info_path)
-            image_paths = []
-            if figures_info:
-                for fig in figures_info:
-                    name = fig.get("name", "")
-                    if name:
-                        if (
-                            not name.endswith(".png")
-                            and not name.endswith(".jpg")
-                            and not name.endswith(".pdf")
-                        ):
-                            name += ".png"
-                        img_path = os.path.join(figures_dir, name)
-                        if os.path.exists(img_path) and not name.endswith(
-                            ".pdf"
-                        ):  # We can only pass raster images, not PDFs, to Vertex Vision
-                            image_paths.append(img_path)
-
-        except Exception as e:
-            return f"Error reading input files: {str(e)}"
+        figures_dir = os.path.dirname(self.figures_info_path)
+        image_paths = []
+        if figures_info:
+            for fig in figures_info:
+                name = fig.get("name", "")
+                if name:
+                    if (
+                        not name.endswith(".png")
+                        and not name.endswith(".jpg")
+                        and not name.endswith(".pdf")
+                    ):
+                        name += ".png"
+                    img_path = os.path.join(figures_dir, name)
+                    if os.path.exists(img_path) and not name.endswith(".pdf"):
+                        image_paths.append(img_path)
 
         user_prompt = f"""
 Here are the input materials for the paper.

@@ -146,6 +146,7 @@ def test_literature_synthesize(gemini_wire, golden, paper, tmp_path):
 
 
 def test_refinement_format_review(gemini_wire, golden, paper, tmp_path, monkeypatch):
+    gemini_wire.reply_text = json.dumps({"figure_and_tables": {}, "other_issues": []})
     grids = [tmp_path / "grid_1.png", tmp_path / "grid_2.png"]
     for grid, data in zip(grids, GRID_PAGES):
         grid.write_bytes(data)
@@ -230,6 +231,7 @@ def test_banana_style(gemini_wire, golden, paper_banana):
 
 @pytest.mark.parametrize("case", ["with_image", "with_notice"])
 def test_banana_critique(gemini_wire, golden, paper_banana, case):
+    gemini_wire.reply_text = json.dumps({"critic_suggestions": "No changes needed."})
     paper_banana_utils.critique_and_revise_figure(
         task_name="plot",
         raw_content=RAW_DATA,

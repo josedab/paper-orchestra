@@ -114,7 +114,9 @@ def gemini_wire(hermetic, monkeypatch):
     from google import genai
     from google.genai import types
 
-    recorder = SimpleNamespace(requests=[], unexpected_keys=set())
+    recorder = SimpleNamespace(
+        requests=[], unexpected_keys=set(), reply_text=REPLY_TEXT
+    )
     transport = httpx2.MockTransport(lambda request: _gemini_reply(recorder, request))
     make_client = genai.Client
 
@@ -196,7 +198,7 @@ def _gemini_reply(recorder, request):
         image = base64.b64encode(PNG).decode()
         part = {"inlineData": {"mimeType": "image/png", "data": image}}
     else:
-        part = {"text": REPLY_TEXT}
+        part = {"text": recorder.reply_text}
     candidate = {"content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}
     return httpx2.Response(200, json={"candidates": [candidate]})
 
@@ -250,6 +252,7 @@ from types import SimpleNamespace
 import pytest
 
 from methods import paper_writer
+from methods.run_report import StageOutcome
 
 
 class SimulatedKill(BaseException):
@@ -302,6 +305,8 @@ def fake_agents(monkeypatch):
             return outline
 
     class HybridLiteratureAgent:
+        outcome = StageOutcome()
+
         def __init__(
             self,
             idea_path,
@@ -330,6 +335,8 @@ def fake_agents(monkeypatch):
             )
 
     class PlottingAgent:
+        outcome = StageOutcome()
+
         def __init__(
             self,
             model_name="gemini-3.1-pro-preview",
@@ -380,6 +387,8 @@ def fake_agents(monkeypatch):
             return draft
 
     class ContentRefinementAgent:
+        outcome = StageOutcome()
+
         def __init__(
             self,
             experimental_log_path,
@@ -440,3 +449,73 @@ def paper_dirs(tmp_path):
         json.dumps([{"name": "user_plot.png", "caption": "A user plot"}])
     )
     return run_dir, template_dir
+
+
+@pytest.fixture
+def fake_s2(hermetic, monkeypatch):
+    from utils import scholar_utils
+
+    s2 = SimpleNamespace(replies={}, requests=[], sleeps=[])
+
+    def get(url, headers=None, params=None, timeout=None):
+        s2.requests.append(params["query"])
+        reply = s2.replies[params["query"]].pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def answer(status=200, retry_after=None, data=()):
+        return SimpleNamespace(
+            status_code=status,
+            headers={} if retry_after is None else {"Retry-After": retry_after},
+            json=lambda: {"data": list(data)},
+        )
+
+    def record(title, date="2021-06-17", abstract="We train low-rank updates."):
+        return {
+            "title": title,
+            "year": int(date[:4]),
+            "publicationDate": date,
+            "abstract": abstract,
+            "authors": [{"name": "Edward Hu"}],
+            "venue": "ICLR",
+            "citationCount": 10,
+        }
+
+    s2.answer = answer
+    s2.record = record
+    monkeypatch.setattr(scholar_utils.requests, "get", get)
+    monkeypatch.setattr(scholar_utils, "_sleep", s2.sleeps.append)
+    return s2
+
+
+@pytest.fixture
+def misconfigured_calls():
+    from utils import llm
+
+    calls = SimpleNamespace(count=0)
+    lock = threading.Lock()
+    release = threading.Event()
+    timer = threading.Timer(1.0, release.set)
+
+    def call(*args, **kwargs):
+        with lock:
+            calls.count += 1
+            first = calls.count == 1
+        if first:
+            timer.start()
+        else:
+            release.wait(timeout=10)
+        raise llm.ConfigError("Missing GEMINI_API_KEY.")
+
+    def most_after_cancel(workers):
+        # Held calls keep the other workers busy, so only the first worker can start a queued task before the cancel.
+        return workers + 1
+
+    calls.call = call
+    calls.most_after_cancel = most_after_cancel
+    yield calls
+    release.set()
+    timer.cancel()
+    if timer.is_alive():
+        timer.join()

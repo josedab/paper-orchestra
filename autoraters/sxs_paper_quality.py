@@ -58,6 +58,10 @@ def rate_sxs_paper_quality(
             return response
 
         except Exception as e:
+            if isinstance(e, llm.ConfigError) or (
+                isinstance(e, llm.CallFailed) and e.permanent
+            ):
+                raise
             print(
                 f"Error processing SxS (model={model_name}): {e}. Retrying [{cur_try + 1}/{max_retries}]...",
                 flush=True,
@@ -82,8 +86,16 @@ def _process_and_save_single_sxs(
     """
     Helper function to run inside the thread. Rates SxS paper quality twice (both orders) and aggregates.
     """
-    rating1 = rate_sxs_paper_quality(paper1_path, paper2_path, model_name=model_name)
-    rating2 = rate_sxs_paper_quality(paper2_path, paper1_path, model_name=model_name)
+    try:
+        rating1 = rate_sxs_paper_quality(
+            paper1_path, paper2_path, model_name=model_name
+        )
+        rating2 = rate_sxs_paper_quality(
+            paper2_path, paper1_path, model_name=model_name
+        )
+    except llm.CallFailed as error:
+        print(f"❌ [{paper_id}] Rating failed: {error}", flush=True)
+        return paper_id, False
 
     if not rating1 or not rating2:
         print(
@@ -232,7 +244,11 @@ def perform_sxs_paper_quality_batch(
             futures.append(f)
 
         for future in as_completed(futures):
-            future.result()
+            try:
+                future.result()
+            except llm.ConfigError:
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
 
     wins_5pt = 0
     leaning_wins_5pt = 0

@@ -20,11 +20,67 @@ import shutil
 from utils.pdf_utils import compile_latex, load_paper, pdf_to_grid_images
 from utils import llm
 
-from autoraters.agent_review import perform_review_agentreview
+from autoraters.agent_review import (
+    REVIEW_AXES,
+    perform_review_agentreview,
+    review_score,
+)
 
 from methods.prompts.content_refinement_agent import (
     content_refinement_agent_system_prompt,
 )
+from methods.run_report import StageOutcome, describe
+
+
+class ReviewFailed(RuntimeError):
+    pass
+
+
+def _formatting_issue(entry) -> dict:
+    if isinstance(entry, str):
+        return {"detected_issue": entry}
+    if isinstance(entry, dict) and isinstance(entry.get("detected_issue"), str):
+        return entry
+    raise ReviewFailed(f"a formatting issue has no text: {entry!r:.200}")
+
+
+def _figure_name(entry: dict, position: int) -> str:
+    for key in ("figure", "name", "id"):
+        if isinstance(entry.get(key), str) and entry[key]:
+            return entry[key]
+    return str(position)
+
+
+def _normalized_formatting_review(review) -> dict:
+    if not isinstance(review, dict) or not (
+        {"figure_and_tables", "other_issues"} & review.keys()
+    ):
+        raise ReviewFailed(
+            f"the formatting review has neither figure_and_tables nor other_issues: {review!r:.200}"
+        )
+    normalized = dict(review)
+    if "figure_and_tables" in review:
+        figures = review["figure_and_tables"]
+        if isinstance(figures, dict):
+            figures = figures.items()
+        elif isinstance(figures, list) and all(isinstance(e, dict) for e in figures):
+            figures = [
+                (_figure_name(entry, position), entry)
+                for position, entry in enumerate(figures, 1)
+            ]
+        else:
+            raise ReviewFailed(f"figure_and_tables is not readable: {figures!r:.200}")
+        normalized["figure_and_tables"] = {
+            name: _formatting_issue(entry) for name, entry in figures
+        }
+    if "other_issues" in review:
+        other = review["other_issues"]
+        if isinstance(other, str):
+            other = [other]
+        if not isinstance(other, list):
+            raise ReviewFailed(f"other_issues is not readable: {other!r:.200}")
+        normalized["other_issues"] = [_formatting_issue(entry) for entry in other]
+    return normalized
 
 
 class ContentRefinementAgent:
@@ -67,16 +123,22 @@ class ContentRefinementAgent:
         self.current_tex = ""
         self.initial_score = 0
         self.current_score = 0
+        self.degradations = []
+        self.reviews_failed = 0
+        self.revisions_attempted = 0
+        self.revisions_uncompilable = 0
 
     def _read_file(self, path: str) -> str:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                return f.read()
-        except FileNotFoundError:
-            print(f" >> Warning: File not found at {path}")
-            return ""
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
 
-    def _get_peer_review(self, pdf_path: str, iteration_label: str) -> dict:
+    def _degrade(self, reason: str):
+        print(f" >> {reason}")
+        self.degradations.append(reason)
+
+    def _get_peer_review(
+        self, pdf_path: str, iteration_label: str
+    ) -> tuple[dict, float]:
         """Helper to call the external reviewer."""
         print(f" >> [AgentReview] Generating feedback for {iteration_label} paper...")
         try:
@@ -86,22 +148,28 @@ class ContentRefinementAgent:
                 text=paper_text,
                 model_name=self.model_name,
             )
-
-            score = review.get("Overall", 0)
-            print(f" >> [Reviewer] Score for {iteration_label}: {score}/10")
-
-            version_name = "v0" if iteration_label == "initial" else iteration_label
-            review_path = os.path.join(
-                self.work_dir, "peer_reviews", f"review_{version_name}.json"
-            )
-            with open(review_path, "w", encoding="utf-8") as f:
-                json.dump(review, f, indent=4)
-
-            return review, float(score)
+        except llm.ConfigError:
+            raise
         except Exception as e:
             print(f" >> [Reviewer] Error generating review: {e}")
             traceback.print_exc()
-            return {"Error": str(e), "Overall": 0}, 0.0
+            raise ReviewFailed(describe(e)) from e
+
+        score = review_score(review, "Overall")
+        if score is None:
+            raise ReviewFailed(
+                f"the review has no Overall from 1 to 10: {review!r:.200}"
+            )
+        print(f" >> [Reviewer] Score for {iteration_label}: {review['Overall']}/10")
+
+        version_name = "v0" if iteration_label == "initial" else iteration_label
+        review_path = os.path.join(
+            self.work_dir, "peer_reviews", f"review_{version_name}.json"
+        )
+        with open(review_path, "w", encoding="utf-8") as f:
+            json.dump(review, f, indent=4)
+
+        return review, score
 
     def _get_formatting_review(self, pdf_path: str, iteration_label: str) -> dict:
         """Helper to call VLM for formatting feedback."""
@@ -162,34 +230,21 @@ Respond in JSON format with the following structure:
                 [prompt, *map(llm.Image.from_path, image_paths)],
                 parse=llm.parse_json,
             )
-
-            return formatting_review
+        except llm.ConfigError:
+            raise
         except Exception as e:
             print(f" >> [VLM] Error generating formatting review: {e}")
             traceback.print_exc()
-            return {"Error": str(e)}
+            raise ReviewFailed(describe(e)) from e
+
+        return _normalized_formatting_review(formatting_review)
 
     def _extract_scores(self, review: dict) -> dict:
-        """Extracts numerical scores from the review dictionary for comparison."""
-        axes = [
-            "Originality",
-            "Quality",
-            "Clarity",
-            "Significance",
-            "Soundness",
-            "Presentation",
-            "Contribution",
-            "Overall",
-            "Confidence",
-        ]
-        scores = {}
-        for axis in axes:
-            val = review.get(axis, 0)
-            try:
-                scores[axis] = float(val)
-            except ValueError:
-                scores[axis] = 0.0
-        return scores
+        return {
+            axis: score
+            for axis in REVIEW_AXES
+            if (score := review_score(review, axis)) is not None
+        }
 
     def run(self, texfile_path: str) -> str:
         """
@@ -231,16 +286,25 @@ Respond in JSON format with the following structure:
         print(f" >> Generating snapshots for V0...")
         pdf_to_grid_images(initial_pdf_path, v0_screenshots_dir)
 
-        current_peer_review, self.current_score = self._get_peer_review(
-            initial_pdf_path, "initial"
-        )
+        try:
+            current_peer_review, self.current_score = self._get_peer_review(
+                initial_pdf_path, "initial"
+            )
+        except ReviewFailed as error:
+            current_peer_review = None
+            self.reviews_failed += 1
+            self._degrade(
+                f"baseline review failed, so no revision was attempted: {error}"
+            )
         self.initial_score = self.current_score
 
         final_valid_pdf_path = initial_pdf_path
 
         # --- Content Refinement Loop ---
-        for i in range(self.max_reflections):
+        rounds = 0 if current_peer_review is None else self.max_reflections
+        for i in range(rounds):
             print(f"\n=== Refinement Iteration {i+1}/{self.max_reflections} ===")
+            self.revisions_attempted += 1
 
             cur_filename = f"refined_paper_v{i+1}"
             cur_pdf_path = os.path.join(self.work_dir, f"{cur_filename}.pdf")
@@ -294,7 +358,9 @@ INSTRUCTION:
 
                 new_tex = parsed["latex"]
                 if not new_tex:
-                    print(" >> Error: No LaTeX generated.")
+                    self._degrade(
+                        f"refinement round {i+1} stopped: the reply had no LaTeX"
+                    )
                     break
 
                 with open(
@@ -309,6 +375,8 @@ INSTRUCTION:
 
                 if not os.path.exists(cur_pdf_path):
                     print(" >> Compilation Failed. Retrying with previous version...")
+                    self.revisions_uncompilable += 1
+                    self._degrade(f"revision {i+1} did not compile")
                     continue
 
                 print(f" >> New PDF saved to {cur_pdf_path}")
@@ -319,7 +387,24 @@ INSTRUCTION:
                 print(f" >> Generating snapshots for v{i+1}...")
                 pdf_to_grid_images(cur_pdf_path, screenshots_dir)
 
-                new_review, new_score = self._get_peer_review(cur_pdf_path, f"v{i+1}")
+                try:
+                    new_review, new_score = self._get_peer_review(
+                        cur_pdf_path, f"v{i+1}"
+                    )
+                except ReviewFailed as error:
+                    self.reviews_failed += 1
+                    self._degrade(
+                        f"review of revision {i+1} failed, so the revision was not accepted: {error}"
+                    )
+                    self.worklogs[f"v{i+1}"] = {
+                        "round": i + 1,
+                        "agent_plan": parsed["json"],
+                        "outcome": "REJECTED_NO_VERDICT",
+                        "review_error": str(error),
+                    }
+                    with open(worklog_save_path, "w", encoding="utf-8") as f:
+                        json.dump(self.worklogs, f, indent=4)
+                    break
 
                 # --- COMPARISON LOGIC & METRICS EXTRACTION ---
                 old_metrics = self._extract_scores(current_peer_review)
@@ -327,7 +412,9 @@ INSTRUCTION:
 
                 excluded_axes = ["Overall", "Confidence"]
                 comparison_axes = [
-                    k for k in new_metrics.keys() if k not in excluded_axes
+                    k
+                    for k in new_metrics.keys()
+                    if k in old_metrics and k not in excluded_axes
                 ]
 
                 total_gain = 0.0
@@ -335,7 +422,7 @@ INSTRUCTION:
                 deltas = {}
 
                 for k in comparison_axes:
-                    delta = new_metrics.get(k, 0) - old_metrics.get(k, 0)
+                    delta = new_metrics[k] - old_metrics[k]
                     deltas[k] = delta
                     if delta > 0:
                         total_gain += delta
@@ -424,12 +511,18 @@ INSTRUCTION:
                         # Save Log and Continue loop
                         with open(worklog_save_path, "w", encoding="utf-8") as f:
                             json.dump(self.worklogs, f, indent=4)
+            except llm.ConfigError:
+                raise
             except Exception as e:
                 print(f" >> Error during refinement loop: {e}")
                 traceback.print_exc()
+                self._degrade(f"refinement round {i+1} stopped: {describe(e)}")
                 break
 
         # End of Loop
+
+        with open(worklog_save_path, "w", encoding="utf-8") as f:
+            json.dump(self.worklogs, f, indent=4)
 
         # Save format v0 (baseline for formatting)
         format_v0_tex_path = os.path.join(self.work_dir, "format_candidate_v0.tex")
@@ -448,35 +541,25 @@ INSTRUCTION:
         for fmt_i in range(max_formatting_loops):
             print(f"\n=== Formatting Iteration {fmt_i+1}/{max_formatting_loops} ===")
 
-            formatting_review = self._get_formatting_review(
-                final_valid_pdf_path, f"fmt_loop_{fmt_i+1}"
+            try:
+                formatting_review = self._get_formatting_review(
+                    final_valid_pdf_path, f"fmt_loop_{fmt_i+1}"
+                )
+            except ReviewFailed as error:
+                self.reviews_failed += 1
+                self._degrade(
+                    f"formatting review failed, so the formatting pass was skipped: {error}"
+                )
+                break
+
+            issues = [
+                *formatting_review.get("figure_and_tables", {}).values(),
+                *formatting_review.get("other_issues", []),
+            ]
+            has_issues = any(
+                issue["detected_issue"] and issue["detected_issue"].lower() != "none"
+                for issue in issues
             )
-
-            has_issues = False
-
-            fig_tabs = formatting_review.get("figure_and_tables", {})
-            if isinstance(fig_tabs, dict):
-                for item, details in fig_tabs.items():
-                    if isinstance(details, dict):
-                        issue = details.get("detected_issue", "")
-                        if issue and issue.lower() != "none":
-                            has_issues = True
-                            break
-
-            if not has_issues:
-                other = formatting_review.get("other_issues", [])
-                if isinstance(other, list):
-                    for item in other:
-                        if isinstance(item, dict):
-                            issue = item.get("detected_issue", "")
-                            if issue and issue.lower() != "none":
-                                has_issues = True
-                                break
-                        elif isinstance(item, str) and item.lower() != "none":
-                            has_issues = True
-                            break
-                elif isinstance(other, str) and other.lower() != "none":
-                    has_issues = True
 
             if not has_issues:
                 print(" >> No critical formatting issues found. Breaking loop.")
@@ -538,6 +621,7 @@ block.
                     print(
                         f" >> Formatting iteration {fmt_i+1} failed to compile. Skipping."
                     )
+                    self._degrade("formatting fix did not compile")
                     log_entry = {
                         "outcome": "REJECTED_COMPILE_FAILURE",
                         "formatting_feedback": formatting_review,
@@ -550,9 +634,12 @@ block.
                 with open(format_worklog_save_path, "w", encoding="utf-8") as f:
                     json.dump(self.format_worklogs, f, indent=4)
 
+            except llm.ConfigError:
+                raise
             except Exception as e:
                 print(f" >> Error during formatting iteration: {e}")
                 traceback.print_exc()
+                self._degrade(f"formatting fix failed: {describe(e)}")
 
         # Save Final Output
         final_pdf_output_path = os.path.join(self.work_dir, "final_refined_paper.pdf")
@@ -568,5 +655,17 @@ block.
 
         print(
             f" >> Process Complete. Final Score: {self.current_score}, Final PDF at: {final_pdf_output_path}"
+        )
+        self.outcome = StageOutcome(
+            tuple(self.degradations),
+            {
+                "reviews_failed": self.reviews_failed,
+                "revisions_attempted": self.revisions_attempted,
+                "revisions_uncompilable": self.revisions_uncompilable,
+                "revisions_accepted": sum(
+                    entry["outcome"].startswith("ACCEPTED")
+                    for entry in self.worklogs.values()
+                ),
+            },
         )
         return final_pdf_output_path

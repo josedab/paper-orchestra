@@ -152,6 +152,8 @@ def get_paper_references_from_pdf(
             print(
                 f"Method 2: Failed to extract references from {pdf_path}.\nReturn None for refernces."
             )
+    except (llm.ConfigError, llm.CallFailed):
+        raise
     except Exception as e:
         print(
             f"Method 2: Failed to extract references from {pdf_path} due to {str(e)}.\nReturn None for refernces."

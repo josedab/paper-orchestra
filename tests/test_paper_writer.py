@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from methods import paper_writer, paper_writer_with_plotting
+from utils import llm
 
 
 @pytest.mark.parametrize("use_plotting", [False, True])
@@ -516,6 +517,181 @@ def test_finder_metadata_reruns_nothing(fake_agents, paper_dirs):
     assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
 
     assert fake_agents.counts == first_run
+
+
+def run_report(run_dir):
+    return json.loads((run_dir / "run_report.json").read_text())
+
+
+def test_clean_and_resumed_runs_report_ran_then_reused(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    stages = ("outline", "literature", "sections", "refinement")
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    first_run = run_report(run_dir)
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    assert first_run == {
+        "status": "succeeded",
+        "final_pdf": "final_paper.pdf",
+        "tries": 1,
+        "error": None,
+        "stages": {
+            name: {"state": "ran", "degraded": [], "details": {}} for name in stages
+        },
+    }
+    assert run_report(run_dir)["stages"] == {
+        name: {"state": "reused", "degraded": [], "details": {}} for name in stages
+    }
+
+
+def test_a_resumed_run_that_reuses_literature_adds_no_failed_attempt(
+    fake_agents, paper_dirs
+):
+    run_dir, template_dir = paper_dirs
+    fake_agents.kill_on["SectionWritingAgent"] = 1
+    with pytest.raises(fake_agents.SimulatedKill):
+        paper_writer.write_single_paper(str(run_dir), str(template_dir))
+    fake_agents.raise_on["ContentRefinementAgent"] = 1
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    report = run_report(run_dir)
+    assert report["tries"] == 2
+    assert report["stages"]["literature"] == {
+        "state": "reused",
+        "degraded": [],
+        "details": {},
+    }
+
+
+def test_a_degraded_stage_stays_degraded_when_reused(
+    fake_agents, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    run_outline = paper_writer._run_outline
+
+    def degraded_outline(run):
+        run_outline(run)
+        return {"degraded": ["the outline lost a section"], "details": {"lost": 1}}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(paper_writer, "_run_outline", degraded_outline)
+        assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert paper_writer.write_single_paper(str(run_dir), str(template_dir), resume=True)
+
+    report = run_report(run_dir)
+    assert report["status"] == "degraded"
+    assert report["stages"]["outline"] == {
+        "state": "reused",
+        "degraded": ["the outline lost a section"],
+        "details": {"lost": 1},
+    }
+
+
+@pytest.mark.parametrize("failing_stage", ["outline", "plotting"])
+def test_a_config_error_stops_the_run_after_one_try(
+    fake_agents, paper_dirs, monkeypatch, failing_stage
+):
+    run_dir, template_dir = paper_dirs
+
+    def misconfigured(*args, **kwargs):
+        raise llm.ConfigError("Missing GEMINI_API_KEY.")
+
+    if failing_stage == "outline":
+        monkeypatch.setattr(paper_writer.OutlineAgent, "run", misconfigured)
+    else:
+        fake_agents.raise_on["HybridLiteratureAgent"] = 1
+        monkeypatch.setattr(paper_writer.PlottingAgent, "run", misconfigured)
+
+    with pytest.raises(llm.ConfigError, match="GEMINI_API_KEY"):
+        paper_writer.write_single_paper(
+            str(run_dir), str(template_dir), use_plotting=failing_stage == "plotting"
+        )
+
+    report = run_report(run_dir)
+    assert report["status"] == "failed"
+    assert report["tries"] == 1
+    assert report["error"] == "ConfigError: Missing GEMINI_API_KEY."
+    assert report["stages"][failing_stage]["state"] == "failed"
+
+
+def test_a_failed_literature_stage_is_not_journaled_or_retried(
+    fake_agents, paper_dirs, monkeypatch
+):
+    from methods.run_report import StageFailed
+
+    run_dir, template_dir = paper_dirs
+    calls = []
+
+    def no_verified_papers(agent, outline_path, cutoff_date=None):
+        calls.append(outline_path)
+        raise StageFailed("no candidate paper was verified", {"verified": 0})
+
+    monkeypatch.setattr(paper_writer.HybridLiteratureAgent, "run", no_verified_papers)
+
+    assert not paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert len(calls) == 1
+    journal = json.loads((run_dir / "stage_journal.json").read_text())
+    assert "literature" not in journal["stages"]
+    assert run_report(run_dir)["stages"]["literature"] == {
+        "state": "failed",
+        "error": "StageFailed: no candidate paper was verified",
+        "details": {"verified": 0},
+    }
+
+
+@pytest.mark.parametrize(
+    "agent, stage, use_plotting",
+    [
+        ("OutlineAgent", "outline", False),
+        ("HybridLiteratureAgent", "literature", False),
+        ("SectionWritingAgent", "sections", False),
+        ("PlottingAgent", "plotting", True),
+    ],
+)
+def test_a_permanent_model_failure_stops_the_run_after_one_try(
+    fake_agents, paper_dirs, monkeypatch, agent, stage, use_plotting
+):
+    run_dir, template_dir = paper_dirs
+    calls = []
+
+    def rejected(*args, **kwargs):
+        calls.append(stage)
+        raise llm.CallFailed(llm.parse_model("gemini:fake"), 1, True, "400")
+
+    monkeypatch.setattr(getattr(paper_writer, agent), "run", rejected)
+    if use_plotting:
+        fake_agents.raise_on["HybridLiteratureAgent"] = 1
+
+    assert not paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), use_plotting=use_plotting
+    )
+
+    assert calls == [stage]
+    report = run_report(run_dir)
+    assert (report["status"], report["tries"]) == ("failed", 1)
+    assert report["stages"][stage]["state"] == "failed"
+
+
+def test_a_transient_model_failure_is_still_retried(
+    fake_agents, paper_dirs, monkeypatch
+):
+    run_dir, template_dir = paper_dirs
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append("sections")
+        raise llm.CallFailed(llm.parse_model("gemini:fake"), 5, False, "503")
+
+    monkeypatch.setattr(paper_writer.SectionWritingAgent, "run", unavailable)
+
+    assert not paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert len(calls) == 3
+    assert run_report(run_dir)["tries"] == 3
 
 
 def test_plotting_shim_keeps_the_old_positional_order(monkeypatch):

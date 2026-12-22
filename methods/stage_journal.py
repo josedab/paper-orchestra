@@ -109,7 +109,7 @@ class StageJournal:
                 shutil.rmtree(path)
             else:
                 path.unlink(missing_ok=True)
-        body()
+        outcome = body()
         for output in stage.outputs:
             if not (self._run_dir / output).exists():
                 raise FileNotFoundError(f"Stage '{stage.name}' did not write {output}")
@@ -122,11 +122,15 @@ class StageJournal:
                     "key": key,
                     "outputs": outputs,
                     "fingerprint": _hash({"key": key, "outputs": outputs}),
+                    "outcome": outcome if isinstance(outcome, dict) else {},
                 },
             }
             self._save(stages)
             self._stages = stages
         return True
+
+    def outcome(self, name: str) -> dict:
+        return self._stages[name].get("outcome", {})
 
     def _digest_outputs(self, stage: Stage) -> dict[str, str]:
         files = []

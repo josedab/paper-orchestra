@@ -29,8 +29,10 @@ from methods.agents.literature_review_agent import HybridLiteratureAgent
 from methods.agents.plotting_agent import PlottingAgent
 from methods.agents.section_writing_agent import SectionWritingAgent
 from methods.agents.content_refinement_agent import ContentRefinementAgent
+from methods.run_report import RunReport, StageFailed, attached_details
 from methods.stage_journal import Stage, StageJournal
 
+from utils import llm
 from utils.common_utils import (
     create_log_folder,
 )
@@ -94,7 +96,7 @@ def _stages(run: _PaperRun):
         ),
         Stage(
             name="literature",
-            version="1",
+            version="2",
             inputs=context,
             settings=writer_settings,
             outputs=(
@@ -107,7 +109,7 @@ def _stages(run: _PaperRun):
         ),
         Stage(
             name="plotting",
-            version="1",
+            version="2",
             inputs={
                 name: osp.join(run.materials_dir, name)
                 for name in sorted(os.listdir(run.materials_dir))
@@ -159,6 +161,22 @@ def _stages(run: _PaperRun):
     return {stage.name: stage for stage in stages}
 
 
+def _is_terminal(error: BaseException) -> bool:
+    return isinstance(error, StageFailed) or (
+        isinstance(error, llm.CallFailed) and error.permanent
+    )
+
+
+def _run_stage(report: RunReport, journal: StageJournal, stage: Stage, body) -> bool:
+    try:
+        ran = journal.run(stage, body)
+    except Exception as error:
+        report.failed(stage.name, error, attached_details(error))
+        raise
+    report.completed(stage.name, ran, journal.outcome(stage.name))
+    return ran
+
+
 def _run_outline(run: _PaperRun):
     OutlineAgent(model_name=run.writer_model_name, cutoff_date=run.research_cutoff).run(
         idea_file=run.idea_file_path,
@@ -205,7 +223,7 @@ def _check_outline(path: str):
 
 
 def _run_literature(run: _PaperRun):
-    HybridLiteratureAgent(
+    agent = HybridLiteratureAgent(
         idea_path=run.idea_file_path,
         experimental_log_path=run.experimental_log_file_path,
         latex_template_path=run.template_source_path,
@@ -213,23 +231,27 @@ def _run_literature(run: _PaperRun):
         output_dir=run.literature_agent_output_dir,
         model_name=run.writer_model_name,
         max_workers=3,
-    ).run(
+    )
+    agent.run(
         outline_path=run.outline_v0_path,
         cutoff_date=run.research_cutoff,
     )
     shutil.copy(run.outline_v1_path, run.outline_file_path)
+    return agent.outcome.to_json()
 
 
 def _run_plotting(run: _PaperRun):
-    PlottingAgent(
+    agent = PlottingAgent(
         model_name=run.plotting_model_name,
         image_model_name=run.image_model_name,
         max_critic_rounds=run.plotting_max_critic_rounds,
-    ).run(
+    )
+    agent.run(
         outline_json_path=run.outline_v0_path,
         raw_materials_dir=run.materials_dir,
         output_filepath=run.plotting_results_path,
     )
+    return agent.outcome.to_json()
 
 
 def _rebuild_latex_writeup(run: _PaperRun):
@@ -324,20 +346,22 @@ def _run_refinement(run: _PaperRun):
         if osp.exists(path):
             os.remove(path)
 
-    refined_pdf_path = ContentRefinementAgent(
+    agent = ContentRefinementAgent(
         experimental_log_path=run.experimental_log_file_path,
         citation_map_path=run.citation_map_path,
         guidelines_path=run.guidelines_path,
         model_name=run.reflection_model_name,
         max_reflections=3,
         work_dir=run.content_refinement_workdir,
-    ).run(texfile_path=run.raw_draft_tex_path)
+    )
+    refined_pdf_path = agent.run(texfile_path=run.raw_draft_tex_path)
     if not osp.exists(refined_pdf_path):
         if _draft_does_not_compile(run):
             os.remove(run.raw_draft_tex_path)
         raise RuntimeError(
             f"Content Refinement Agent failed to produce final PDF at {refined_pdf_path}!"
         )
+    return agent.outcome.to_json()
 
 
 def _draft_does_not_compile(run: _PaperRun):
@@ -414,12 +438,14 @@ def write_single_paper(
         plotting_max_critic_rounds=plotting_max_critic_rounds,
     )
 
+    report = RunReport(run.base_dir)
     journal = StageJournal(run.base_dir, resume=resume)
     if not resume and osp.exists(run.latex_writeup_dir):
         shutil.rmtree(run.latex_writeup_dir)
     if osp.exists(run.final_pdf_path):
         os.remove(run.final_pdf_path)
 
+    error = None
     max_n_tries = 3
     for cur_try in range(max_n_tries):
         try:
@@ -444,7 +470,9 @@ def write_single_paper(
             stages = _stages(run)
 
             started = time.time()
-            if journal.run(stages["outline"], lambda: _run_outline(run)):
+            if _run_stage(
+                report, journal, stages["outline"], lambda: _run_outline(run)
+            ):
                 time_log["OutlineAgent"] = time.time() - started
             else:
                 try:
@@ -457,15 +485,20 @@ def write_single_paper(
 
                 def run_literature_agent():
                     print("[DEBUG] Starting run_literature_agent")
-                    ran = journal.run(
-                        stages["literature"], lambda: _run_literature(run)
+                    ran = _run_stage(
+                        report,
+                        journal,
+                        stages["literature"],
+                        lambda: _run_literature(run),
                     )
                     print("[DEBUG] Finished run_literature_agent")
                     return ran
 
                 def run_plotting_agent():
                     print("[DEBUG] Starting run_plotting_agent")
-                    ran = journal.run(stages["plotting"], lambda: _run_plotting(run))
+                    ran = _run_stage(
+                        report, journal, stages["plotting"], lambda: _run_plotting(run)
+                    )
                     print("[DEBUG] Finished run_plotting_agent")
                     return ran
 
@@ -473,23 +506,39 @@ def write_single_paper(
                 with ThreadPoolExecutor(max_workers=2) as executor:
                     future_lit = executor.submit(run_literature_agent)
                     future_plot = executor.submit(run_plotting_agent)
-
-                    literature_ran = future_lit.result()
-                    plotting_ran = future_plot.result()
+                failures = [
+                    failure
+                    for failure in (future_lit.exception(), future_plot.exception())
+                    if failure is not None
+                ]
+                if failures:
+                    config_errors = [
+                        f for f in failures if isinstance(f, llm.ConfigError)
+                    ]
+                    terminal = [f for f in failures if _is_terminal(f)]
+                    raise (config_errors or terminal or failures)[0]
+                literature_ran = future_lit.result()
+                plotting_ran = future_plot.result()
                 if literature_ran or plotting_ran:
                     time_log["Parallel_Lit_and_Plot"] = time.time() - started
 
                 _publish_figures(run)
             else:
-                journal.run(stages["literature"], lambda: _run_literature(run))
+                _run_stage(
+                    report, journal, stages["literature"], lambda: _run_literature(run)
+                )
             _publish_literature(run)
 
             started = time.time()
-            if journal.run(stages["sections"], lambda: _run_sections(run)):
+            if _run_stage(
+                report, journal, stages["sections"], lambda: _run_sections(run)
+            ):
                 time_log["SectionWritingAgent"] = time.time() - started
 
             started = time.time()
-            if journal.run(stages["refinement"], lambda: _run_refinement(run)):
+            if _run_stage(
+                report, journal, stages["refinement"], lambda: _run_refinement(run)
+            ):
                 time_log["ContentRefinementAgent"] = time.time() - started
             time_log["Total_Time_Span"] = time.time() - time_log["Start_Time_Absolute"]
 
@@ -502,16 +551,25 @@ def write_single_paper(
             )
             shutil.copy(run.refined_pdf_path, run.final_pdf_path)
             print(" >> Final PDF saved to:\n", run.final_pdf_path)
-            return True
+            error = None
+            break
 
-        except Exception:
+        except llm.ConfigError as config_error:
+            report.finish(False, cur_try + 1, config_error)
+            raise
+        except Exception as stage_error:
+            error = stage_error
             print(f"[Try {cur_try+1}/{max_n_tries}] EXCEPTION in perform_writeup:")
             print(traceback.format_exc())
+            if _is_terminal(stage_error):
+                break
             if cur_try + 1 < max_n_tries:
                 print("Try again now...")
+    else:
+        print(f"Writeup failed after {max_n_tries}! Stop here.")
 
-    print(f"Writeup failed after {max_n_tries}! Stop here.")
-    return False
+    report.finish(error is None, cur_try + 1, error)
+    return error is None
 
 
 def process_paper_task(

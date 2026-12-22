@@ -22,6 +22,11 @@ from typing import Dict, Any, List, Tuple
 from utils import llm
 from utils.plot_sandbox import RenderResult, render_plot
 
+
+class CritiqueFailed(ValueError):
+    pass
+
+
 cur_dir = os.path.dirname(os.path.realpath(__file__))
 PB_DIR = os.path.join(cur_dir, "../../PaperBanana")
 
@@ -526,12 +531,16 @@ def critique_and_revise_figure(
     )
     try:
         eval_result = json_repair.loads(cleaned_response)
-        if not isinstance(eval_result, dict):
-            eval_result = {}
     except Exception as e:
-        eval_result = {}
+        raise CritiqueFailed(f"unparseable critique: {e}") from e
+    if not isinstance(eval_result, dict):
+        raise CritiqueFailed(f"the critique is not an object: {cleaned_response:.200}")
 
-    critic_suggestions = eval_result.get("critic_suggestions", "No changes needed.")
+    critic_suggestions = eval_result.get("critic_suggestions")
+    if not isinstance(critic_suggestions, str) or not critic_suggestions.strip():
+        raise CritiqueFailed(
+            f"the critique has no critic_suggestions: {cleaned_response:.200}"
+        )
     revised_description = eval_result.get("revised_description", "No changes needed.")
 
     if revised_description.strip() == "No changes needed.":
