@@ -84,11 +84,28 @@ def parse_json(response: str):
     return None
 
 
+_FENCE = re.compile(r"(`{3,})[ \t]*([^`\s]*)[ \t]*")
+
+
+def _fenced_blocks(text: str) -> list[tuple[str, str]]:
+    blocks, label, ticks, lines = [], None, 0, []
+    for line in text.splitlines():
+        fence = _FENCE.fullmatch(line.strip())
+        if fence and fence.group(2):
+            label, ticks, lines = fence.group(2), len(fence.group(1)), []
+        elif fence and label is not None and len(fence.group(1)) >= ticks:
+            blocks.append((label, "\n".join(lines).strip()))
+            label = None
+        elif label is not None:
+            lines.append(line)
+    return blocks
+
+
 def parse_latex(response: str):
-    match = re.search(
-        r"```latex\s*((?:(?!```).)*?)\s*```(?![ \t]*\w)", response, re.DOTALL
+    return next(
+        (body for label, body in _fenced_blocks(response) if label == "latex" and body),
+        None,
     )
-    return match.group(1) if match and match.group(1) else None
 
 
 def parse_json_and_latex(response_text: str) -> str | None:
@@ -97,9 +114,9 @@ def parse_json_and_latex(response_text: str) -> str | None:
         return None
 
     worklog = None
-    json_match = re.search(r"```json\s*(.*?)\s*```", response_text, re.DOTALL)
-    if json_match:
-        worklog = _decode(json_match.group(1))
+    logs = [body for label, body in _fenced_blocks(response_text) if label == "json"]
+    if logs:
+        worklog = _decode(logs[0])
         if worklog is None:
             print(" >> Error: Failed to parse JSON worklog from response.")
             worklog = {"error": "Invalid JSON format returned"}
