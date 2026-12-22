@@ -12,6 +12,8 @@ _LATEX_WORDS = frozenset(
     "text textbf textit textrm texttt textwidth tfrac theta tilde times to top".split()
 )
 _ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.DOTALL)
+_JSON_ESCAPE_LETTERS = "bfnrt"
+_PROSE_ESCAPE_LETTERS = "nt"
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -21,26 +23,26 @@ def _keep_latex(match: re.Match) -> str:
         return ""
     math = [span.span() for span in _MATH.finditer(token)]
 
-    # Models write LaTeX inside JSON strings with one backslash, and \frac,
-    # \rho and \beta begin with a JSON escape letter. A backspace, form feed or
-    # carriage return before a letter is never prose, so those are LaTeX. A
-    # newline or tab before a letter is prose unless it sits in math or the
-    # letters spell a LaTeX word. \ne and \ni stay off the word list, because a
-    # line can start with "e.g." or "i)".
     def escape(pair: re.Match) -> str:
         char = pair.group(1)
         if len(char) > 1 or char in '"\\/':
             return pair.group(0)
-        if char in "bfnrt":
+        if char in _JSON_ESCAPE_LETTERS:
             word = _WORD.match(token, pair.start() + 1).group(0)
             in_math = any(start < pair.start() < end for start, end in math)
-            if len(word) == 1 or (
-                char in "nt" and not in_math and word not in _LATEX_WORDS
-            ):
+            if not _is_latex(char, word, in_math):
                 return pair.group(0)
         return "\\" + pair.group(0)
 
     return _ESCAPE.sub(escape, token)
+
+
+def _is_latex(letter: str, word: str, in_math: bool) -> bool:
+    if word == letter:
+        return False
+    if letter not in _PROSE_ESCAPE_LETTERS:
+        return True
+    return in_math or word in _LATEX_WORDS
 
 
 def _holds_control(value) -> bool:

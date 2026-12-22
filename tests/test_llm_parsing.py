@@ -86,6 +86,7 @@ def test_parse_json_reads_a_latex_command_as_latex(text):
         ('{"eq": "$\\\\mathcal{L}$",}', {"eq": "$\\mathcal{L}$"}),
         ('{"reason": "Accuracy\\tHigh"}', {"reason": "Accuracy\tHigh"}),
         ('{"note": "see below\\ne.g. this"}', {"note": "see below\ne.g. this"}),
+        ('{"note": "steps:\\ni) first"}', {"note": "steps:\ni) first"}),
     ],
 )
 def test_parse_json_keeps_json_escapes_that_are_not_latex(reply, parsed):

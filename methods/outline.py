@@ -38,6 +38,10 @@ class PlannedFigure(BaseModel):
         "21:9",
     ]
 
+    @property
+    def image_name(self) -> str:
+        return self.figure_id.replace(" ", "_").lower()
+
     @field_validator("figure_id")
     @classmethod
     def _names_the_figure(cls, figure_id: str) -> str:
@@ -79,7 +83,6 @@ class SubsectionPlan(BaseModel):
 
 class SectionPlan(BaseModel):
     section_title: str
-    # The prompt lets the model omit subsections when a section has none.
     subsections: list[SubsectionPlan] = Field(default_factory=list)
 
 
@@ -90,10 +93,7 @@ class Outline(BaseModel):
 
     @model_validator(mode="after")
     def _plans_work_the_pipeline_can_do(self) -> "Outline":
-        # The plotting agent names each image file after this form of the id.
-        files = [
-            figure.figure_id.replace(" ", "_").lower() for figure in self.plotting_plan
-        ]
+        files = [figure.image_name for figure in self.plotting_plan]
         shared = sorted({name for name in files if files.count(name) > 1})
         if shared:
             raise ValueError(
@@ -108,7 +108,6 @@ def collect_search_tasks(outline: dict) -> list[dict]:
     tasks = []
     plan = outline.get("intro_related_work_plan", {})
 
-    # 1. Introduction Macro-Tasks
     intro_strat = plan.get("introduction_strategy", {})
     for direction in intro_strat.get("search_directions", []):
         tasks.append(
@@ -120,7 +119,6 @@ def collect_search_tasks(outline: dict) -> list[dict]:
             }
         )
 
-    # 2. Related Work Micro-Tasks
     rw_strat = plan.get("related_work_strategy", {})
     for sub in rw_strat.get("subsections", []):
         queries = [q for q in sub.get("limitation_search_queries", []) if q.strip()]
@@ -139,7 +137,6 @@ def collect_search_tasks(outline: dict) -> list[dict]:
                 }
             )
 
-    # 3. Targeted Tasks (Must-Haves from Section Plan)
     blueprint = outline.get("section_plan", [])
     for section in blueprint:
         section_title = section.get("section_title", "Unknown Section")

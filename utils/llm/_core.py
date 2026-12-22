@@ -143,8 +143,8 @@ def _require(ref: ModelRef, needs: Iterable[Capability]) -> frozenset[Capability
 
 def _gate(ref: ModelRef, request: TextRequest) -> TextRequest:
     if request.response_schema is not None and (
-        # Gemini takes a schema with Google Search only as a Gemini 3 preview, so
-        # grounded replies are checked against it after they arrive instead.
+        # Gemini takes a schema together with Google Search only as a preview,
+        # so grounded replies are validated after they arrive.
         request.grounded_search
         or Capability.RESPONSE_SCHEMA not in PROVIDERS[ref.provider].ceiling
     ):
