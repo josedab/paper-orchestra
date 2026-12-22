@@ -330,6 +330,16 @@ def test_a_reply_that_does_not_match_the_model_is_sent_again(monkeypatch):
     assert len(provider.requests) == 2
 
 
+def test_a_typed_parse_skips_a_citation_marker_before_the_object(monkeypatch):
+    provider = fake_provider(
+        monkeypatch, replies=['See [1].\n{"title": "LoRA", "year": 2021}']
+    )
+    assert llm.generate("gemini:m", "Find it.", parse=Paper) == Paper(
+        title="LoRA", year=2021
+    )
+    assert len(provider.requests) == 1
+
+
 def test_a_typed_parse_tells_a_reply_without_json_from_json_null(monkeypatch):
     provider = fake_provider(monkeypatch, replies=["I can't help with that.", "null"])
     assert (

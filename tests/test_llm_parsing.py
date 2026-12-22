@@ -63,20 +63,17 @@ def test_parse_json_keeps_latex_written_with_one_backslash():
     "text",
     [
         r"Use $\frac{a}{b}$",
-        r"Use $\theta$ in $\mathcal{L}$",
-        r"Use $\nabla f$ in $\mathcal{L}$",
-        r"Use $\tau$ and $\sigma$",
-        r"Use $\rho$ and $\sigma$",
+        r"Use $\theta$",
+        r"Use $\nabla f$",
+        r"Use $\tau$",
+        r"Use $\rho$",
         r"Use $\beta$",
-        r"Use $\text{area}$ and $\sigma$",
-        r"Scale with \textwidth inside \begin{table}",
+        r"Use $\text{area}$",
+        r"Explain the gradient $\nabla_\theta$ and temperature $\tau$",
+        r"Report tail latency $p_{99}$ and replication factor $\rho$",
         r"Cite \ref{fig:a} and \underline{this}",
         r"Use \(\nabla f\) or \[\nabla g\]",
-        r"The gradient \nabla f, then \noindent and \cite{x}",
-        r"\begin{equation}\nabla_\theta L = 0\end{equation}",
-        r"Color it with \textcolor{red}{x} after \newcommand{\R}{x}",
-        r"Minimize \norm{w} with \nicefrac{1}{2} and \sum_i",
-        r"Tensors \tA and \tZ in \mathcal{T}",
+        r"Bold \textbf{this} next to $\sum_i x_i$",
     ],
 )
 def test_parse_json_reads_a_latex_command_as_latex(text):
@@ -125,6 +122,10 @@ def test_parse_json_keeps_json_escapes_that_are_not_latex(reply, parsed):
         {"table": "model\taccuracy\nours\t0.91"},
         {"code": "def f(x):\n\treturn x"},
         {"eq": "\\begin{align}\nu_i &= v_i + 1 \\\\\nw_i &= 2\n\\end{align}"},
+        {"note": "We save $5 per run\nat most $10 overall"},
+        {"note": "Costs \\$5 per run\nat most \\$10"},
+        {"table": "$a$\t$b$\n$\\alpha$\tA"},
+        {"table": "ours\t$5\nbase\tan $\\alpha$ fit"},
         {"eq": "$\\theta + \\nabla f$ and \\textbf{x}"},
         ["line\r\nrest", '\u00e9 "quoted" / slash'],
     ],
@@ -133,9 +134,60 @@ def test_parse_json_returns_what_json_dumps_wrote(value):
     assert llm.parse_json(json.dumps(value)) == value
 
 
-def test_a_reply_without_one_backslash_latex_reads_as_json_says():
-    reply = '{"b": "Use $\\theta$ or \\nabla f"}'
-    assert llm.parse_json(reply) == {"b": "Use $\theta$ or \nabla f"}
+@pytest.mark.parametrize(
+    "reply, parsed",
+    [
+        (
+            '{"b": "The gradient \\nabla f, then \\noindent"}',
+            {"b": "The gradient \nabla f, then \noindent"},
+        ),
+        (
+            '{"b": "Minimize \\norm{w} with \\nicefrac{1}{2}"}',
+            {"b": "Minimize \norm{w} with \nicefrac{1}{2}"},
+        ),
+        (
+            '{"b": "Scale with \\textwidth in \\begin{table}"}',
+            {"b": "Scale with \textwidth in \\begin{table}"},
+        ),
+        (
+            '{"b": "Tensors \\tA and \\tZ in \\mathcal{T}"}',
+            {"b": "Tensors \tA and \tZ in \\mathcal{T}"},
+        ),
+        (
+            '{"b": "\\begin{equation}\\nabla_\\theta L\\end{equation}"}',
+            {"b": "\\begin{equation}\nabla_\theta L\\end{equation}"},
+        ),
+    ],
+)
+def test_outside_math_a_newline_tab_or_return_escape_keeps_its_json_meaning(
+    reply, parsed
+):
+    assert llm.parse_json(reply) == parsed
+
+
+def test_latex_in_one_field_never_changes_a_table_in_another():
+    reply = '{"bullets": ["Estimate $\\sigma$.", "method\\tA\\tB"]}'
+    assert llm.parse_json(reply) == {"bullets": ["Estimate $\\sigma$.", "method\tA\tB"]}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        json.dumps({"eq": "$x+\nu_i$"}),
+        json.dumps({"eq": "$a\ni b$"}),
+        json.dumps({"eq": "$$x \ne y$$"}),
+        '{"eq": "$\\nu$"}',
+        '{"eq": "$a \\to b$"}',
+        '{"eq": "$\\rx + \\tA$"}',
+    ],
+)
+def test_a_tab_newline_or_return_before_one_letter_in_math_is_rejected(reply):
+    assert llm.parse_json(reply) is None
+
+
+def test_parse_json_prefers_an_object_to_a_citation_marker():
+    reply = 'THOUGHT: The gains over [1] are convincing.\n{"Overall": 7}'
+    assert llm.parse_json(reply) == {"Overall": 7}
 
 
 def test_backspace_and_form_feed_escapes_are_read_as_latex():
@@ -144,22 +196,28 @@ def test_backspace_and_form_feed_escapes_are_read_as_latex():
 
 def template_macros():
     templates = Path(__file__).resolve().parents[1] / "templates"
+    definitions = [
+        r"\\(?:re)?newcommand\*?\s*\{?\s*\\([A-Za-z]+)",
+        r"\\providecommand\*?\s*\{?\s*\\([A-Za-z]+)",
+        r"\\[gex]?def\s*\\([A-Za-z]+)",
+        r"\\DeclareMathOperator\*?\s*\{\s*\\([A-Za-z]+)\s*\}",
+    ]
     names = set()
     for path in [*templates.glob("*/*.tex"), *templates.glob("*/*.sty")]:
         text = path.read_text(encoding="utf-8", errors="replace")
-        names |= set(
-            re.findall(
-                r"\\(?:(?:re)?newcommand|providecommand)\*?\{?\\([A-Za-z]+)", text
-            )
-        )
-        names |= set(re.findall(r"\\def\\([A-Za-z]+)", text))
-        names |= set(re.findall(r"\\DeclareMathOperator\*?\{\\([A-Za-z]+)\}", text))
+        for definition in definitions:
+            names |= set(re.findall(definition, text))
     return sorted(names)
 
 
-def test_parse_json_keeps_the_template_macros_written_with_one_backslash():
-    text = " ".join("\\" + name for name in template_macros())
-    assert llm.parse_json('{"macros": "' + text + '"}') == {"macros": text}
+def test_a_template_macro_in_math_round_trips_or_is_rejected():
+    changed = [
+        name
+        for name in template_macros()
+        if llm.parse_json('{"m": "$\\' + name + '$"}')
+        not in (None, {"m": "$\\" + name + "$"})
+    ]
+    assert changed == []
 
 
 @pytest.mark.parametrize(
