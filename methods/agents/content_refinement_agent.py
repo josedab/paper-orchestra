@@ -518,6 +518,7 @@ INSTRUCTION:
                 with open(worklog_save_path, "w", encoding="utf-8") as f:
                     json.dump(self.worklogs, f, indent=4)
                 if not current_log_entry["outcome"].startswith("ACCEPTED"):
+                    self.revisions_rejected += 1
                     break
             except llm.ConfigError:
                 raise
