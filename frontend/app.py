@@ -33,7 +33,7 @@ import zipfile
 from streamlit.runtime.scriptrunner import add_script_run_ctx
 import signal
 import ctypes
-from frontend_utils import send_notification_email
+from frontend_utils import final_content_version, send_notification_email
 
 load_dotenv()
 
@@ -969,14 +969,7 @@ else:
                                     f"download_content_{version_key}",
                                 )
 
-                    final_selected_version = next(
-                        (
-                            f"V{entry['round']}"
-                            for entry in worklog_data.values()
-                            if entry.get("outcome", "").startswith("ACCEPTED")
-                        ),
-                        "V0 (Initial)",
-                    )
+                    final_selected_version = final_content_version(worklog_data)
 
                     format_worklog_path = os.path.join(
                         st.session_state.run_directory,

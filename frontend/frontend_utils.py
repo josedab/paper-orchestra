@@ -70,3 +70,12 @@ def send_notification_email(recipient_email, paper_name, attachments=None):
         return True, "Email sent successfully!"
     except Exception as e:
         return False, str(e)
+
+
+def final_content_version(worklog):
+    accepted = [
+        entry["round"]
+        for entry in worklog.values()
+        if entry.get("outcome", "").startswith("ACCEPTED")
+    ]
+    return f"V{max(accepted)}" if accepted else "V0 (Initial)"
