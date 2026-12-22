@@ -43,6 +43,14 @@ def lit_review(overall=90, **axis_scores):
     return json.dumps({"axis_scores": scores, "overall_score": overall})
 
 
+FAILED_REVIEW = json.dumps(
+    {
+        **json.loads(lit_review(overall=0, **dict.fromkeys(AXES, 0))),
+        "failed": "Could not read the PDF",
+    }
+)
+
+
 def repeat_last(replies):
     return replies.pop(0) if len(replies) > 1 else replies[0]
 
@@ -248,8 +256,19 @@ def test_a_readable_pdf_without_references_gives_an_empty_bibliography(monkeypat
 
 @pytest.mark.parametrize(
     "bad_reply",
-    ["{}", ERROR_REPLY, '{"1": "P2"}', "[]"],
-    ids=["empty", "error", "unknown_priority", "list"],
+    [
+        "{}",
+        ERROR_REPLY,
+        '{"1": "P2"}',
+        "[]",
+        pytest.param(
+            '{"1": "P1", "error": "No verdict: PDF extraction failed"}',
+            marks=pytest.mark.xfail(
+                strict=True, reason="a reply that reports a failure is read as a result"
+            ),
+        ),
+    ],
+    ids=["empty", "error", "unknown_priority", "list", "reports_a_failure"],
 )
 def test_an_incomplete_priority_reply_is_resent(
     scholar, citation_steps, model, tmp_path, bad_reply
@@ -281,8 +300,21 @@ def test_priorities_that_stay_incomplete_fail_without_a_cache(
         lit_review(overall=True),
         lit_review(relevance_and_focus="high"),
         json.dumps({"overall_score": 90}),
+        pytest.param(
+            FAILED_REVIEW,
+            marks=pytest.mark.xfail(
+                strict=True, reason="a reply that reports a failure is read as a result"
+            ),
+        ),
     ],
-    ids=["error", "out_of_range", "boolean", "axis_not_a_number", "no_axes"],
+    ids=[
+        "error",
+        "out_of_range",
+        "boolean",
+        "axis_not_a_number",
+        "no_axes",
+        "reports_a_failure",
+    ],
 )
 def test_a_lit_review_reply_without_valid_scores_is_resent(model, pdf, bad_reply):
     model.replies = [bad_reply, lit_review(overall=90)]
@@ -303,6 +335,12 @@ def test_a_lit_review_reply_without_valid_scores_is_resent(model, pdf, bad_reply
         json.dumps({"winner": "No verdict due to technical difficulties"}),
         json.dumps({"winner": "paper_2 over paper_1"}),
         json.dumps({"winner": "paper_10"}),
+        pytest.param(
+            json.dumps({"winner": "tie", "error": "No verdict: PDF extraction failed"}),
+            marks=pytest.mark.xfail(
+                strict=True, reason="a reply that reports a failure is read as a result"
+            ),
+        ),
     ],
     ids=[
         "error",
@@ -312,6 +350,7 @@ def test_a_lit_review_reply_without_valid_scores_is_resent(model, pdf, bad_reply
         "tie_inside_a_word",
         "both_papers",
         "paper_10",
+        "reports_a_failure",
     ],
 )
 def test_an_sxs_reply_without_a_valid_winner_is_resent(model, pdf, rater, bad_reply):
@@ -471,14 +510,28 @@ def test_lit_review_stats_average_only_the_validated_axes(tmp_path, extra_axis):
     }
 
 
-@pytest.mark.parametrize("axis_score", [True, "high", 140], ids=["bool", "text", "140"])
-def test_a_stored_lit_review_with_an_invalid_axis_is_a_failed_evaluation(
-    model, tmp_path, axis_score
+@pytest.mark.parametrize(
+    "bad_rating",
+    [
+        lit_review(overall=10, relevance_and_focus=True),
+        lit_review(overall=10, relevance_and_focus="high"),
+        lit_review(overall=10, relevance_and_focus=140),
+        pytest.param(
+            FAILED_REVIEW,
+            marks=pytest.mark.xfail(
+                strict=True, reason="a reply that reports a failure is read as a result"
+            ),
+        ),
+    ],
+    ids=["bool", "text", "140", "reports_a_failure"],
+)
+def test_an_invalid_stored_lit_review_is_a_failed_evaluation(
+    model, tmp_path, bad_rating
 ):
     write_pdfs(tmp_path, "good.pdf", "bad.pdf")
     ratings = {
         "good": json.loads(lit_review(overall=90)),
-        "bad": json.loads(lit_review(overall=10, relevance_and_focus=axis_score)),
+        "bad": json.loads(bad_rating),
     }
 
     summary = stats(ratings, tmp_path)
