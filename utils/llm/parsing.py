@@ -1,16 +1,13 @@
 import json
 import re
 
-_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|,(?=\s*[\]}])', re.DOTALL)
+_QUOTE_OR_ESCAPE = re.compile(r'["\\]')
+_TRAILING_COMMA = re.compile(r",(?=\s*[\]}])")
 _ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|[A-Za-z]+|.)", re.DOTALL)
 _UNICODE = re.compile(r"u[0-9a-fA-F]{4}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_DELIMITER = re.compile(r"(?<!\\)(?:\$\$|\$|\\[()\[\]])")
-_CLOSER = {"$$": "$$", "$": "$", "\\(": "\\)", "\\[": "\\]"}
-_PRICE = re.compile(
-    r"\$\d[\d,]*(?:\.\d+)?(?:[kKmMbB]n?)?"
-    r"(?:\Z|[\t\n\r]|[.,;:!?)\]](?=\s|\Z)| +(?:[A-Za-z]{2}|\$)|/[A-Za-z])"
-)
+_DELIMITER = re.compile(r"(?<!\\)(?:\\\\)*(\$\$|\$|\\[()\[\]])")
+_CLOSER = {"$$": "$$", "\\(": "\\)", "\\[": "\\]"}
 _EATEN = re.compile(r"([\t\n\r])([A-Za-z]+)")
 _ESCAPE_LETTER = {"\t": "t", "\n": "n", "\r": "r"}
 _TEXT_COMMANDS = frozenset("""
@@ -59,10 +56,24 @@ def _never_text(escape: str) -> bool:
     return escape[0] not in "nrt"
 
 
+def _json_strings(text: str):
+    index = 0
+    while (start := text.find('"', index)) != -1:
+        at = start + 1
+        while (stop := _QUOTE_OR_ESCAPE.search(text, at)) and stop.group() == "\\":
+            at = stop.end() + 1
+        if not stop:
+            return
+        yield start, stop.end()
+        index = stop.end()
+
+
 def _keep_latex(text: str) -> str:
-    strings = [token for token in _TOKEN.findall(text) if token.startswith('"')]
+    strings = list(_json_strings(text))
     one_backslash = any(
-        _never_text(escape) for string in strings for escape in _ESCAPE.findall(string)
+        _never_text(escape)
+        for start, end in strings
+        for escape in _ESCAPE.findall(text, start, end)
     )
 
     def escape(match: re.Match) -> str:
@@ -72,12 +83,13 @@ def _keep_latex(text: str) -> str:
             return "\\" + match.group(0)
         return match.group(0)
 
-    def token(match: re.Match) -> str:
-        if not match.group(0).startswith('"'):
-            return ""
-        return _ESCAPE.sub(escape, match.group(0))
-
-    return _TOKEN.sub(token, text)
+    pieces, last = [], 0
+    for start, end in strings:
+        pieces.append(_TRAILING_COMMA.sub("", text[last:start]))
+        pieces.append(_ESCAPE.sub(escape, text[start:end]))
+        last = end
+    pieces.append(_TRAILING_COMMA.sub("", text[last:]))
+    return "".join(pieces)
 
 
 class _Ambiguous(ValueError):
@@ -94,36 +106,49 @@ def _restore_macro(match: re.Match) -> str:
     return "\\" + name
 
 
-def _opens_math(text: str, token: re.Match) -> bool:
-    if token.group(0) != "$":
-        return token.group(0) in _CLOSER
-    after = text[token.end() : token.end() + 1]
+def _eats_macro(text: str, at: int) -> bool:
+    match = _EATEN.match(text, at)
+    return bool(match) and _ESCAPE_LETTER[match.group(1)] + match.group(2) in _MACROS
+
+
+def _inline_closer(text: str, tokens: list, index: int, end: int) -> int | None:
+    after = text[end : end + 1]
     if not after or after in ")]},.;:!?":
-        return False
-    return not _PRICE.match(text, token.start())
+        return None
+    if after.isspace() and not _eats_macro(text, end):
+        return None
+    if index == len(tokens) or tokens[index][0] != "$":
+        return None
+    _, close_start, close_end = tokens[index]
+    before = text[close_start - 1]
+    prices = after.isdigit() and text[close_end : close_end + 1].isdigit()
+    return None if before.isspace() or before in "([{" or prices else index
 
 
 def _math_spans(text: str):
-    tokens = list(_DELIMITER.finditer(text))
+    tokens = [(m.group(1), m.start(1), m.end(1)) for m in _DELIMITER.finditer(text)]
     unclosed, index = set(), 0
     while index < len(tokens):
-        opener, index = tokens[index], index + 1
-        kind = opener.group(0)
-        if kind in unclosed or not _opens_math(text, opener):
+        kind, start, end = tokens[index]
+        index += 1
+        if kind == "$":
+            closer = _inline_closer(text, tokens, index, end)
+        elif kind in _CLOSER and kind not in unclosed:
+            closer = next(
+                (
+                    at
+                    for at in range(index, len(tokens))
+                    if tokens[at][0] == _CLOSER[kind]
+                ),
+                None,
+            )
+            if closer is None:
+                unclosed.add(kind)
+        else:
             continue
-        closer = next(
-            (
-                at
-                for at in range(index, len(tokens))
-                if tokens[at].group(0) == _CLOSER[kind]
-            ),
-            None,
-        )
-        if closer is None:
-            unclosed.add(kind)
-            continue
-        yield opener.start(), tokens[closer].end()
-        index = closer + 1
+        if closer is not None:
+            yield start, tokens[closer][2]
+            index = closer + 1
 
 
 def _restore_math(text: str) -> str:
@@ -149,9 +174,20 @@ def _holds_control(value) -> bool:
         return bool(_CONTROL.search(value))
     if isinstance(value, dict):
         return any(_holds_control(k) or _holds_control(v) for k, v in value.items())
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return any(_holds_control(item) for item in value)
     return False
+
+
+class _Corrupt(Exception):
+    pass
+
+
+def _object(pairs: list) -> dict:
+    value = dict(pairs)
+    if len(value) < len(pairs) and _holds_control(pairs):
+        raise _Corrupt
+    return value
 
 
 _INVALID = object()
@@ -164,7 +200,14 @@ def _not_json(constant: str):
 
 def _decode(text: str):
     try:
-        value = json.loads(_keep_latex(text), strict=False, parse_constant=_not_json)
+        value = json.loads(
+            _keep_latex(text),
+            strict=False,
+            parse_constant=_not_json,
+            object_pairs_hook=_object,
+        )
+    except _Corrupt:
+        return _REJECTED
     except ValueError:
         return _INVALID
     if _holds_control(value):
@@ -223,19 +266,18 @@ def _decoded(candidate: str):
     return value
 
 
-def _json_candidates(response: str):
+def _json_candidates(response: str) -> list:
     if not response or not isinstance(response, str):
-        return
+        return []
     whole = _decoded(response)
     if whole is not _INVALID:
-        yield whole, True
-        return
-    for block in re.findall(r"```json(.*?)```", response, re.DOTALL):
-        if (value := _decoded(block)) is not _INVALID:
-            yield value, True
-    for span in _bracketed(response):
-        if (value := _decoded(span)) is not _INVALID:
-            yield value, False
+        return [(whole, True)]
+    blocks = [body for label, body in _fenced_blocks(response) if label == "json"]
+    candidates = [(_decoded(block), True) for block in blocks]
+    candidates += [(_decoded(span), False) for span in _bracketed(response)]
+    return [
+        (value, complete) for value, complete in candidates if value is not _INVALID
+    ]
 
 
 def _json_reply(response: str, read):
@@ -250,12 +292,14 @@ def _json_reply(response: str, read):
 
 def parse_json(response: str):
     try:
-        for value, complete in _json_candidates(response):
-            if isinstance(value, dict) or (complete and isinstance(value, list)):
-                return value
+        candidates = _json_candidates(response)
     except _Rejected:
         return None
-    return None
+    objects = [value for value, _complete in candidates if isinstance(value, dict)]
+    arrays = [
+        value for value, complete in candidates if complete and isinstance(value, list)
+    ]
+    return next(iter(objects + arrays), None)
 
 
 def _fence(line: str) -> tuple[int, str] | None:
