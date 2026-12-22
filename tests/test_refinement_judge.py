@@ -20,7 +20,9 @@ pytestmark = pytest.mark.usefixtures("hermetic", "fake_tex")
 WRITER = "gemini:writer-model"
 REVIEWER = "copilot:reviewer-model"
 LOG = "Accuracy on the held-out split is 0.78.\n"
-DRAFT = "\\documentclass{article}\n\\begin{document}\nAccuracy is 0.78.\n\\end{document}"
+DRAFT = (
+    "\\documentclass{article}\n\\begin{document}\nAccuracy is 0.78.\n\\end{document}"
+)
 REVISED = DRAFT.replace("Accuracy is 0.78.", "Held-out accuracy is 0.78.")
 REVIEW = {"Overall": 5, "Soundness": 3}
 UNAVAILABLE = llm.CallFailed(llm.parse_model(REVIEWER), 5, False, "503")
@@ -64,14 +66,17 @@ def refine(
     seen = SimpleNamespace(revised_by=[], reviewed_by=[], judged=[])
 
     class Provider:
+        def __init__(self, name):
+            self.name = name
+
         def complete(self, model_id, request):
             prompt = "\n".join(part for part in request.parts if isinstance(part, str))
             if request.system == content_refinement_agent_system_prompt:
-                seen.revised_by.append(model_id)
+                seen.revised_by.append(f"{self.name}:{model_id}")
                 return f'```json\n{{"plan": "revise"}}\n```\n```latex\n{REVISED}\n```'
             if "Analyze the provided page images" in prompt:
                 return json.dumps(NO_ISSUES)
-            seen.judged.append((model_id, request))
+            seen.judged.append((f"{self.name}:{model_id}", request))
             if isinstance(reply, Exception):
                 raise reply
             return reply(prompt.index(REVISED) < prompt.index(DRAFT))
@@ -84,7 +89,7 @@ def refine(
         return outcome
 
     for provider in ("gemini", "copilot"):
-        monkeypatch.setitem(_core._instances, provider, Provider())
+        monkeypatch.setitem(_core._instances, provider, Provider(provider))
     monkeypatch.setattr(_core, "_sleep", lambda seconds: None)
     monkeypatch.setattr(
         content_refinement_agent, "pdf_to_grid_images", lambda pdf, output_dir: []
@@ -108,15 +113,14 @@ def refine(
     return agent, seen
 
 
-
 def test_the_reviewer_model_reviews_and_judges_while_the_writer_revises(
     tmp_path, monkeypatch
 ):
     agent, seen = refine(tmp_path, monkeypatch, prefers_new)
 
-    assert seen.revised_by == ["writer-model"]
+    assert seen.revised_by == [WRITER]
     assert seen.reviewed_by == [REVIEWER, REVIEWER]
-    assert {model_id for model_id, _ in seen.judged} == {"reviewer-model"}
+    assert {model for model, _ in seen.judged} == {REVIEWER}
     for _, request in seen.judged:
         assert all(isinstance(part, str) for part in request.parts)
         prompt = "\n".join(request.parts)
@@ -141,12 +145,20 @@ def test_the_reviewer_model_reviews_and_judges_while_the_writer_revises(
             "new_first": ["new", "new", "new"],
         }
     }
-    saved = json.loads((tmp_path / "work" / "content_refinement_worklog.json").read_text())
+    saved = json.loads(
+        (tmp_path / "work" / "content_refinement_worklog.json").read_text()
+    )
     assert saved["v1"]["judge"] == entry["judge"]
 
 
 @pytest.mark.parametrize(
-    "reviewer", ["gemini:writer-model", "writer-model", "copilot:Writer-Model"]
+    "reviewer",
+    [
+        "gemini:writer-model",
+        "writer-model",
+        "models/writer-model",
+        "copilot:Writer-Model",
+    ],
 )
 def test_a_reviewer_that_is_the_writer_is_recorded_as_not_independent(
     tmp_path, monkeypatch, capsys, reviewer
@@ -233,9 +245,7 @@ def test_a_failed_baseline_review_lets_no_revision_through(tmp_path, monkeypatch
 
 def test_a_config_error_from_the_judge_reaches_the_caller(tmp_path, monkeypatch):
     with pytest.raises(llm.ConfigError, match="COPILOT_GITHUB_TOKEN"):
-        refine(
-            tmp_path, monkeypatch, llm.ConfigError("Missing COPILOT_GITHUB_TOKEN.")
-        )
+        refine(tmp_path, monkeypatch, llm.ConfigError("Missing COPILOT_GITHUB_TOKEN."))
 
 
 def test_run_accepts_only_through_judge_revision(tmp_path, monkeypatch):
@@ -255,15 +265,12 @@ def test_run_accepts_only_through_judge_revision(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("sigma", [0.5, 1.0, 1.5])
 def test_reviewer_noise_rarely_accepts_a_revision_that_changed_nothing(sigma):
-    """Drive judge_revision, the function ContentRefinementAgent.run decides with.
-
-    Noise model: each judge call reads both versions. It perceives each version's
-    quality as its true Overall score plus independent Gaussian noise with
-    standard deviation sigma, rounds each to a whole Overall level from 1 to 10,
-    and names the version with the higher level, or a tie when the levels match.
-    Calls are independent of each other and of the presentation order. The old
-    version's true score is 5.5, the rounding boundary, where noise most often
-    separates two equal versions.
+    """Noise model: each judge call perceives each version's quality as its true
+    Overall score plus independent Gaussian noise with standard deviation sigma,
+    rounds each to a whole level from 1 to 10, and names the version with the
+    higher level, or a tie when the levels match. Calls are independent of each
+    other and of the presentation order. The old version's true score is 5.5 and
+    the new version's is 5.5 plus the gap.
     """
     rng = random.Random(7)
 
@@ -278,8 +285,9 @@ def test_reviewer_noise_rarely_accepts_a_revision_that_changed_nothing(sigma):
             return "A" if a > b else "B" if a < b else "tie"
 
         accepted = sum(
-            content_refinement_agent.judge_revision("old", "new", compare)[0]
-            .startswith("ACCEPTED")
+            content_refinement_agent.judge_revision("old", "new", compare)[
+                0
+            ].startswith("ACCEPTED")
             for _ in range(trials)
         )
         return accepted / trials
@@ -331,9 +339,9 @@ def test_the_cli_hands_the_reviewer_model_to_the_refinement_stage(
 
     paper_writing_cli.main()
 
-    assert [(kwargs["model_name"], kwargs["reviewer_model_name"]) for kwargs in built] == [
-        (WRITER, reviewer)
-    ]
+    assert [
+        (kwargs["model_name"], kwargs["reviewer_model_name"]) for kwargs in built
+    ] == [(WRITER, reviewer)]
 
 
 def test_a_new_reviewer_model_reruns_only_refinement(fake_agents, paper_dirs):
