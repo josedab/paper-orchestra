@@ -29,6 +29,7 @@ from utils.common_utils import create_log_folder
 from utils.content_parsing_utils import extract_paper_title_from_citation
 from utils.scholar_utils import S2_API_KEY, s2_search
 from utils import llm
+from autoraters.replies import parse_reply
 
 from dotenv import load_dotenv  # type: ignore
 
@@ -69,8 +70,8 @@ Example output:
 
 
 def _parse_priorities(text: str, count: int) -> List[str] | None:
-    reply = llm.parse_json(text)
-    if not isinstance(reply, dict):
+    reply = parse_reply(text)
+    if reply is None:
         return None
     priorities = [reply.get(str(number)) for number in range(1, count + 1)]
     if any(priority not in ("P0", "P1") for priority in priorities):

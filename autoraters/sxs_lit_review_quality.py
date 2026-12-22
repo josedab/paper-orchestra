@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from utils.pdf_utils import load_paper
 from utils import llm
 from autoraters.prompts.sxs_quality_prompts import sxs_lit_review_quality_system_prompt
-from autoraters.sxs_verdict import parse_verdict
+from autoraters.replies import parse_verdict
 
 # Global lock for file writing
 FILE_LOCK = threading.Lock()

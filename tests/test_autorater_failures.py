@@ -261,12 +261,7 @@ def test_a_readable_pdf_without_references_gives_an_empty_bibliography(monkeypat
         ERROR_REPLY,
         '{"1": "P2"}',
         "[]",
-        pytest.param(
-            '{"1": "P1", "error": "No verdict: PDF extraction failed"}',
-            marks=pytest.mark.xfail(
-                strict=True, reason="a reply that reports a failure is read as a result"
-            ),
-        ),
+        '{"1": "P1", "error": "No verdict: PDF extraction failed"}',
     ],
     ids=["empty", "error", "unknown_priority", "list", "reports_a_failure"],
 )
@@ -300,12 +295,7 @@ def test_priorities_that_stay_incomplete_fail_without_a_cache(
         lit_review(overall=True),
         lit_review(relevance_and_focus="high"),
         json.dumps({"overall_score": 90}),
-        pytest.param(
-            FAILED_REVIEW,
-            marks=pytest.mark.xfail(
-                strict=True, reason="a reply that reports a failure is read as a result"
-            ),
-        ),
+        FAILED_REVIEW,
     ],
     ids=[
         "error",
@@ -335,12 +325,7 @@ def test_a_lit_review_reply_without_valid_scores_is_resent(model, pdf, bad_reply
         json.dumps({"winner": "No verdict due to technical difficulties"}),
         json.dumps({"winner": "paper_2 over paper_1"}),
         json.dumps({"winner": "paper_10"}),
-        pytest.param(
-            json.dumps({"winner": "tie", "error": "No verdict: PDF extraction failed"}),
-            marks=pytest.mark.xfail(
-                strict=True, reason="a reply that reports a failure is read as a result"
-            ),
-        ),
+        json.dumps({"winner": "tie", "error": "No verdict: PDF extraction failed"}),
     ],
     ids=[
         "error",
@@ -516,12 +501,7 @@ def test_lit_review_stats_average_only_the_validated_axes(tmp_path, extra_axis):
         lit_review(overall=10, relevance_and_focus=True),
         lit_review(overall=10, relevance_and_focus="high"),
         lit_review(overall=10, relevance_and_focus=140),
-        pytest.param(
-            FAILED_REVIEW,
-            marks=pytest.mark.xfail(
-                strict=True, reason="a reply that reports a failure is read as a result"
-            ),
-        ),
+        FAILED_REVIEW,
     ],
     ids=["bool", "text", "140", "reports_a_failure"],
 )

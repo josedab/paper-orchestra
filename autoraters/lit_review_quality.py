@@ -22,6 +22,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field, ValidationError
 
 from utils import llm
+from autoraters.replies import parse_reply, reports_failure
 from autoraters.prompts.lit_review_quality_prompts import (
     lit_review_quality_system_prompt,
 )
@@ -94,7 +95,7 @@ FILE_LOCK = threading.Lock()
 
 
 def _parse_review(text: str) -> dict | None:
-    review = llm.parse_json(text)
+    review = parse_reply(text)
     try:
         LitReviewScores.model_validate(review)
     except ValidationError:
@@ -103,6 +104,8 @@ def _parse_review(text: str) -> dict | None:
 
 
 def _scores(rating) -> dict[str, float] | None:
+    if not isinstance(rating, dict) or reports_failure(rating):
+        return None
     for model in (LitReviewScores, LegacyLitReviewScores):
         try:
             return model.model_validate(rating).scores()

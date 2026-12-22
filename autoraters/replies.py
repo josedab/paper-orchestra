@@ -14,12 +14,24 @@
 
 from utils import llm
 
+FAILURE_KEYS = ("error", "failed")
 WINNERS = ("paper_1", "paper_2", "tie")
 
 
+def reports_failure(reply: dict) -> bool:
+    return any(reply.get(key) for key in FAILURE_KEYS)
+
+
+def parse_reply(text: str) -> dict | None:
+    reply = llm.parse_json(text)
+    if not isinstance(reply, dict) or reports_failure(reply):
+        return None
+    return reply
+
+
 def parse_verdict(text: str) -> dict | None:
-    verdict = llm.parse_json(text)
-    if not isinstance(verdict, dict) or not isinstance(verdict.get("winner"), str):
+    verdict = parse_reply(text)
+    if verdict is None or not isinstance(verdict.get("winner"), str):
         return None
     winner = verdict["winner"].strip().lower().replace(" ", "_")
     return verdict if winner in WINNERS else None
