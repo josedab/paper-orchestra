@@ -91,14 +91,20 @@ class SectionPlan(BaseModel):
 
     @model_validator(mode="after")
     def _plan_an_undivided_section(self) -> "SectionPlan":
-        if self.content_bullets or self.citation_hints:
-            undivided = SubsectionPlan(
-                subsection_title=self.section_title,
-                content_bullets=self.content_bullets,
-                citation_hints=self.citation_hints,
-            )
-            self.subsections.insert(0, undivided)
-            self.content_bullets, self.citation_hints = [], []
+        if not (self.content_bullets or self.citation_hints):
+            return self
+        if self.subsections:
+            raise ValueError("a section with subsections keeps its plan in them")
+        undivided = SubsectionPlan(
+            subsection_title=self.section_title,
+            content_bullets=self.content_bullets,
+            citation_hints=self.citation_hints,
+        )
+        self.subsections, self.content_bullets, self.citation_hints = (
+            [undivided],
+            [],
+            [],
+        )
         return self
 
 
