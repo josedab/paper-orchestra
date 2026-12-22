@@ -1,3 +1,4 @@
+import json
 import os
 import pickle
 import re
@@ -358,6 +359,13 @@ def test_a_typed_parse_tries_objects_before_citation_markers(monkeypatch):
     fake_provider(monkeypatch, replies=['See [1]. {"Overall": 7}'])
     parsed = llm.generate("gemini:m", "Review it.", parse=RootModel[dict | list])
     assert parsed.root == {"Overall": 7}
+
+
+def test_display_math_from_json_dumps_is_read_on_the_first_send(monkeypatch):
+    equation = {"eq": "$$\nu_i = v_i$$"}
+    provider = fake_provider(monkeypatch, replies=[json.dumps(equation)])
+    assert llm.generate("gemini:m", "Solve it.", parse=llm.parse_json) == equation
+    assert len(provider.requests) == 1
 
 
 def test_a_typed_parse_tells_a_reply_without_json_from_json_null(monkeypatch):

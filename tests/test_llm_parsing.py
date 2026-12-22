@@ -138,6 +138,11 @@ def test_parse_json_keeps_json_escapes_that_are_not_latex(reply, parsed):
         {"note": "From $10.50 a\nat US$3 each"},
         {"note": "$5 per run\nat ($x$)"},
         {"code": 'echo $USER\nat "$time"'},
+        {"eq": "$$x \ne y$$"},
+        {"eq": "$$\nu_i = v_i$$"},
+        {"eq": "$$\ne^{x}$$"},
+        {"eq": "$$\nat^2+bt+c=0$$"},
+        {"eq": "\\[\nu_i = v_i\\]"},
         {"eq": "$\\theta + \\nabla f$ and \\textbf{x}"},
         ["line\r\nrest", '\u00e9 "quoted" / slash'],
     ],
@@ -187,7 +192,6 @@ def test_latex_in_one_field_never_changes_a_table_in_another():
     [
         json.dumps({"eq": "$x+\nu_i$"}),
         json.dumps({"eq": "$a\ni b$"}),
-        json.dumps({"eq": "$$x \ne y$$"}),
         '{"eq": "$\\nu$"}',
         '{"eq": "$a \\to b$"}',
         '{"eq": "$\\rx + \\tA$"}',
@@ -197,6 +201,28 @@ def test_latex_in_one_field_never_changes_a_table_in_another():
 )
 def test_a_tab_newline_or_return_before_one_letter_in_math_is_rejected(reply):
     assert llm.parse_json(reply) is None
+
+
+def test_display_math_is_repaired_when_the_reply_shows_one_backslash_latex():
+    reply = r'{"a": "$$\nabla f = 0$$", "b": "Use $\frac{1}{2}$"}'
+    assert llm.parse_json(reply) == {
+        "a": r"$$\nabla f = 0$$",
+        "b": r"Use $\frac{1}{2}$",
+    }
+
+
+@pytest.mark.parametrize(
+    "reply, parsed",
+    [
+        (r'{"a": "$$\nabla f = 0$$"}', {"a": "$$\nabla f = 0$$"}),
+        (
+            r'{"a": "$$\nu_i = v_i$$", "b": "$\frac{1}{2}$"}',
+            {"a": "$$\nu_i = v_i$$", "b": r"$\frac{1}{2}$"},
+        ),
+    ],
+)
+def test_display_math_never_rejects_and_needs_evidence_to_repair(reply, parsed):
+    assert llm.parse_json(reply) == parsed
 
 
 def test_parse_json_prefers_an_object_to_a_citation_marker():
