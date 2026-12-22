@@ -1072,6 +1072,17 @@ _REFERENCE_COMMANDS = {
     "nameref",
     "vref",
 }
+# Commands outside this table read one mandatory argument.
+_ARGUMENT_COUNTS = {
+    **dict.fromkeys(
+        "item par newline maketitle appendix LaTeX TeX today ldots dots".split(), 0
+    ),
+    **dict.fromkeys(
+        "href textcolor colorbox parbox texorpdfstring setcounter addtocounter".split(),
+        2,
+    ),
+    **dict.fromkeys(["fcolorbox", "multirow"], 3),
+}
 
 
 def _skip(text: str, index: int, operands: str) -> int:
@@ -1105,7 +1116,7 @@ def _content_tokens(
 ) -> tuple[list[_Token], Counter[_Float]]:
     tokens, floats, rows, groups, index = [], Counter(), [], [], 0
     inline_math, display_math, math_environments = False, False, 0
-    argument = False
+    pending = 0
     while index < len(text):
         character = text[index]
         in_math = inline_math or display_math or math_environments > 0
@@ -1114,22 +1125,29 @@ def _content_tokens(
             index += 1
             continue
         if character == "{":
-            groups.append(argument)
-            if argument:
+            groups.append(pending - 1 if pending else None)
+            if pending:
                 tokens.append(("sym", "{"))
-            argument = False
+            pending = 0
             index += 1
             continue
         if character == "}":
-            argument = groups.pop() if groups else False
-            if argument:
+            remaining = groups.pop() if groups else None
+            if remaining is not None:
                 tokens.append(("sym", "}"))
+            pending = remaining or 0
             index += 1
             continue
         if character.isspace() or character == "~":
             index += 1
             continue
-        argument = False
+        option = _bracketed_option(text, index) if pending and not in_math else None
+        if option is not None:
+            inner, _ = _content_tokens(_inner(text, option), figure, False)
+            tokens += [("sym", "["), *inner, ("sym", "]")]
+            index = option.after
+            continue
+        pending = 0
         if character == "$":
             display = text[index : index + 2] == "$$"
             if display:
@@ -1215,6 +1233,7 @@ def _content_tokens(
                 index = _skip(text, first.after, "m")
             else:
                 tokens.append(("cmd", name))
+                pending = 2
         elif name == "includegraphics":
             index += text[index : index + 1] == "*"
             options = _bracketed_option(text, index)
@@ -1265,10 +1284,13 @@ def _content_tokens(
                 tokens.append(("num", _normal(_inner(text, count))))
                 tokens += _column_material(_inner(text, spec), figure)
                 index = spec.after
-            argument = True
+            pending = 1
         else:
             tokens.append(("cmd", name))
-            argument = True
+            if text[index : index + 1] == "*":
+                tokens.append(("sym", "*"))
+                index += 1
+            pending = _ARGUMENT_COUNTS.get(name, 1)
     return tokens, floats
 
 
