@@ -1,3 +1,4 @@
+import base64
 import re
 import shutil
 import subprocess
@@ -5,10 +6,14 @@ from pathlib import Path
 
 import pytest
 
+from methods.rewrite_gate import gate_rewrite
 from utils.pdf_utils import compile_latex
 
 pytestmark = pytest.mark.tex
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGOUW2DDwMDAxAAGAAvEAP6oeSZeAAAAAElFTkSuQmCC"
+)
 REFERENCE = (
     "@article{Good2024, author={Ada Baker}, title={Adapters},\n"
     "  journal={Example Journal}, year={2024}, volume={1}, pages={1--4}}\n"
@@ -85,19 +90,42 @@ def test_a_missing_figure_is_reported(tmp_path):
 
 
 @pytest.mark.parametrize("template", ["cvpr2025", "iclr2025"])
-def test_a_minimal_body_compiles_cleanly_with_each_shipped_template(tmp_path, template):
+def test_a_section_draft_with_a_figure_passes_the_gate_with_each_shipped_template(
+    tmp_path, template
+):
     shutil.copytree(TEMPLATES / template, tmp_path, dirs_exist_ok=True)
-    source = (tmp_path / "template.tex").read_text()
-    source = source.replace(
-        "Introduction here.", "We study adapters \\citep{Good2024}."
-    )
-    source = re.sub(r"(?m)^([A-Z][^\n%]* here\.)$", "One plain sentence.", source)
-    (tmp_path / "template.tex").write_text(source)
+    (tmp_path / "figures").mkdir()
+    (tmp_path / "figures" / "plot.png").write_bytes(PNG)
     (tmp_path / "references.bib").write_text(REFERENCE)
+    literature = (
+        (tmp_path / "template.tex")
+        .read_text()
+        .replace("Introduction here.", "We study adapters \\citep{Good2024}.")
+        .replace("Related work here.", "Prior work trains dense adapters.")
+    )
+    draft = re.sub(
+        r"(?m)^([A-Z][^\n%]* here\.)$", "One plain sentence.", literature
+    ).replace(
+        "\\section{Conclusion}",
+        "Figure~\\ref{fig:plot} shows the result.\n\\begin{figure}[t]\n\\centering\n"
+        "\\includegraphics[width=0.5\\linewidth]{figures/plot.png}\n"
+        "\\caption{Accuracy per method.}\\label{fig:plot}\n\\end{figure}\n\n"
+        "\\section{Conclusion}",
+    )
+    if template == "iclr2025":
+        draft = draft.replace(
+            "\\usepackage{url}", "\\usepackage{url}\n\\usepackage{graphicx}"
+        )
 
-    result = compile_latex(str(tmp_path), str(tmp_path / "template.pdf"), "template")
+    checked = gate_rewrite(
+        draft,
+        stage="sections",
+        original=literature,
+        citation_keys=frozenset({"Good2024"}),
+        cwd=tmp_path,
+        stem="template",
+        repair=lambda note: pytest.fail(f"the gate rejected a valid draft:\n{note}"),
+    )
 
-    assert result.problems == ()
-    assert [run.status for run in result.commands] == [0, 0, 0, 0]
-    assert result.ok
+    assert checked.tex == draft
     assert (tmp_path / "template.pdf").stat().st_size > 0

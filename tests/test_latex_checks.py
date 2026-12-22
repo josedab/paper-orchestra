@@ -482,3 +482,27 @@ def test_a_writer_must_fill_the_sections_it_owns(name):
     )
     assert found(problems) == [("completeness", "unfilled")]
     assert "Methodology" in problems[0].message
+
+
+def test_an_iclr_draft_may_load_graphicx_for_its_figures_but_not_in_draft_mode():
+    literature = fill(
+        template("iclr2025"),
+        Introduction="Adapters are cheap.",
+        **{"Related work": "Prior work is related."},
+    )
+    figure = (
+        "\\begin{figure}[t]\n\\includegraphics[width=\\linewidth]{figures/plot.png}\n"
+        "\\caption{Accuracy.}\n\\end{figure}"
+    )
+    draft = fill(
+        literature,
+        **{**FILLED, "Experimental setup, results, and analysis": figure},
+    ).replace("\\usepackage{url}", "\\usepackage{url}\n\\usepackage{graphicx}")
+
+    assert check(literature, draft, stage="sections", files=["figures/plot.png"]) == ()
+    draft_mode = draft.replace(
+        "\\usepackage{graphicx}", "\\usepackage[draft]{graphicx}"
+    )
+    assert found(
+        check(literature, draft_mode, stage="sections", files=["figures/plot.png"])
+    ) == [("protected", "preamble")]
