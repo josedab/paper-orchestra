@@ -227,3 +227,29 @@ def test_a_format_pass_that_pads_a_table_with_empty_column_operands_is_accepted(
 
     assert agent.current_tex.strip() == padded.strip()
     assert agent.format_worklogs["v1"]["outcome"] == "ACCEPTED_COMPILE_SUCCESS"
+
+
+def test_a_format_pass_that_rounds_an_siunitx_column_is_rejected(
+    tmp_path, monkeypatch, fake_tex
+):
+    table = (
+        "\\begin{tabular}{lS[table-format=1.3,table-auto-round]}\n"
+        "A & 0.246 \\\\\nB & 0.151 \\\\\n\\end{tabular}"
+    )
+    draft = document(f"Results \\citep{{Hu2022Lora}}.\n{table}")
+    rounded = draft.replace("table-format=1.3", "table-format=1.1")
+
+    agent, _, _ = refine(
+        tmp_path,
+        monkeypatch,
+        [],
+        [GOOD],
+        formatting_review=TOO_WIDE,
+        format_replies=["```latex\n" + rounded + "\n```"] * 2,
+        max_reflections=0,
+        draft=draft,
+    )
+
+    assert agent.current_tex == draft
+    assert agent.format_worklogs["v1"]["outcome"] == "REJECTED_GATES:format_content"
+    assert (tmp_path / "work" / "final_refined_paper.tex").read_text() == draft

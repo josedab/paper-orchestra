@@ -919,3 +919,39 @@ def test_a_column_operand_that_only_aligns_or_spaces_is_layout(name, begin, end)
     )
 
     assert check(original, candidate, stage="format") == ()
+
+
+def siunitx_table(name, spec):
+    table = (
+        f"\\begin{{table}}[t]\n\\begin{{tabular}}{{{spec}}}\n"
+        "A & 0.246 & 0.151 \\\\\nB & 0.732 & 0.918 \\\\\n\\end{tabular}\n"
+        "\\caption{Scores.}\n\\end{table}"
+    )
+    return section_draft(name).replace("We mask most adapter weights.", table)
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (
+            "lS[table-format=1.3,table-auto-round]r",
+            "lS[table-format=1.1,table-auto-round]r",
+        ),
+        ("lS[table-format=1.3]S", "lSS[table-format=1.3]"),
+        ("lSS", "lrr"),
+    ],
+    ids=["rounding", "moved_option", "column_type"],
+)
+def test_a_number_format_in_a_column_spec_is_content(name, old, new):
+    problems = check(siunitx_table(name, old), siunitx_table(name, new), stage="format")
+
+    assert found(problems) == [("format_content", "float_tokens")] * 2
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_a_rule_beside_a_number_format_is_still_layout(name):
+    original = siunitx_table(name, "lS[table-format=1.3]r")
+    ruled = siunitx_table(name, "l|S[table-format=1.3]|r")
+
+    assert check(original, ruled, stage="format") == ()
