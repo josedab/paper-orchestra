@@ -289,46 +289,66 @@ def _mask_comments_and_verbatim(text: str) -> str:
     """A comment, its line ending and the next line's indentation become _JOIN,
     because TeX reads nothing there. Verbatim and URL text keeps its characters
     with TeX's special ones made inert, so it is still compared as content."""
-    characters = list(text)
+    characters, length = list(text), len(text)
 
     def inert(start: int, end: int) -> None:
         for position in range(start, end):
             characters[position] = characters[position].translate(_INERT)
 
-    index, length = 0, len(text)
+    def comment(start: int) -> int:
+        end = text.find("\n", start)
+        end = length if end == -1 else end + 1
+        while end < length and text[end] in " \t":
+            end += 1
+        characters[start:end] = _JOIN * (end - start)
+        return end
+
+    def blank(start: int) -> int:
+        """Past the spaces and comments TeX skips before an argument."""
+        while start < length and text[start] in " \t\n%":
+            start = comment(start) if text[start] == "%" else start + 1
+        return start
+
+    def delimited(start: int) -> int:
+        if start >= length:
+            return start
+        end = text.find(text[start], start + 1)
+        end = length if end == -1 else end
+        inert(start + 1, end)
+        return end + 1
+
+    def url(name: str, start: int) -> int:
+        """\\href reads an option and a braced URL; url.sty's commands read a
+        braced URL or one between two copies of any other character."""
+        if name == "href":
+            start = blank(start)
+            option = _bracketed_option(text, start)
+            start = start if option is None else blank(option.after)
+        else:
+            while start < length and text[start] in " \t\n":
+                start += 1
+        if text[start : start + 1] != "{":
+            return start if name == "href" else delimited(start)
+        group = _braced_group(text, start)
+        end = length if group is None else group.inner_end
+        inert(start + 1, end)
+        return end + 1
+
+    index = 0
     while index < length:
         character = text[index]
         if character == "%":
-            end = text.find("\n", index)
-            end = length if end == -1 else end + 1
-            while end < length and text[end] in " \t":
-                end += 1
-            characters[index:end] = _JOIN * (end - index)
-            index = end
+            index = comment(index)
         elif character == "\\":
             word = _CONTROL_WORD.match(text, index)
             if word is None:
                 index += 2
                 continue
             name, index = word.group(1), word.end()
-            if name == "verb" or (
-                name in _URL_COMMANDS and text[index : index + 1] != "{"
-            ):
-                index += name == "verb" and text[index : index + 1] == "*"
-                if index < length:
-                    end = text.find(text[index], index + 1)
-                    end = length if end == -1 else end
-                    inert(index + 1, end)
-                    index = end + 1
+            if name == "verb":
+                index = delimited(index + (text[index : index + 1] == "*"))
             elif name in _URL_COMMANDS:
-                depth, end = 0, index
-                while end < length:
-                    depth += {"{": 1, "}": -1}.get(text[end], 0)
-                    if depth == 0:
-                        break
-                    end += 1
-                inert(index + 1, end)
-                index = end + 1
+                index = url(name, index)
             elif name == "begin":
                 environment = re.compile(r"\s*\{([^{}]*)\}").match(text, index)
                 if environment and environment.group(1) in _OPAQUE_ENVIRONMENTS:
