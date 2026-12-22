@@ -1056,6 +1056,8 @@ _TABLE_OPERANDS = {
     "longtable": "om",
     "array": "om",
 }
+# siunitx's S and s columns parse and reformat the numbers in their cells.
+_SIUNITX_COLUMNS = "Ss"
 # The checks run before TeX does, so a model's *{n} count is written out only
 # up to this many characters.
 _LONGEST_SPEC = 10_000
@@ -1354,8 +1356,10 @@ def _content_tokens(
 
 def _column_material(spec: str, figure: Callable[[str], str]) -> list[_Token]:
     """What a column spec prints, each piece tagged with its place. > material
-    starts column k, < material ends it, and @ or ! material fills gap k.
-    Alignment letters, rules and widths are layout."""
+    starts column k, < material ends it, and @ or ! material fills gap k. An
+    siunitx column and any column's option count too, because they decide how
+    the column's numbers print. Other alignment letters, rules and widths are
+    layout."""
     spec, tokens, columns, index = _repeats_written_out(spec), [], 0, 0
     while index < len(spec):
         character = spec[index]
@@ -1366,13 +1370,26 @@ def _column_material(spec: str, figure: Callable[[str], str]) -> list[_Token]:
                 place = columns + (character == ">")
                 tokens += [("column", f"{character}{place}"), *printed]
             index = group.after
+        elif character.isalpha():
+            columns += 1
+            option = _bracketed_option(spec, index + 1)
+            if character in _SIUNITX_COLUMNS or option is not None:
+                tokens.append(("column", f"{character}{columns}"))
+            if option is None:
+                index += 1
+                continue
+            tokens += [
+                ("option", _normal(item))
+                for item in _inner(spec, option).split(",")
+                if item.strip()
+            ]
+            index = option.after
         elif character in "{[":
             bounds = (_braced_group if character == "{" else _bracketed_option)(
                 spec, index
             )
             index = bounds.after if bounds is not None else index + 1
         else:
-            columns += character.isalpha()
             index += 1
     return tokens
 
