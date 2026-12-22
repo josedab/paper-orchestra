@@ -1025,3 +1025,40 @@ def test_a_multirow_row_span_and_text_are_content(name, new):
     problems = check(original, changed, stage="format")
 
     assert found(problems) == [("format_content", "float_tokens")] * 2
+
+
+ADJUSTBOX_FLOAT = "\\begin{table}[t]\nWRAPPED\n\\caption{Score change.}\n\\end{table}"
+ADJUSTBOX = "\\begin{adjustbox}{max width=\\linewidth}\nTABLE\n\\end{adjustbox}"
+
+
+def wrapped_table(name, wrapper="TABLE", package=""):
+    paper = with_layout(name, ADJUSTBOX_FLOAT.replace("WRAPPED", wrapper))
+    return paper.replace("\\begin{document}", f"{package}\\begin{{document}}")
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "wrapper",
+    [ADJUSTBOX, "\\adjustbox{max width=\\linewidth}{TABLE}"],
+    ids=["environment", "command"],
+)
+def test_an_adjustbox_wrapper_with_its_package_is_layout(name, wrapper):
+    candidate = wrapped_table(name, wrapper, "\\usepackage{adjustbox}\n")
+
+    assert check(wrapped_table(name), candidate, stage="format") == ()
+    assert check(literature_draft(name), candidate, stage="sections") == ()
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_an_adjustbox_wrapper_keeps_its_content_and_package_options_locked(name):
+    package = "\\usepackage{adjustbox}\n"
+    changed = wrapped_table(name, ADJUSTBOX, package).replace("A & 2 & 5", "A & 2 & 6")
+    exported = wrapped_table(name, ADJUSTBOX, "\\usepackage[export]{adjustbox}\n")
+
+    assert (
+        found(check(wrapped_table(name), changed, stage="format"))
+        == [("format_content", "float_tokens")] * 2
+    )
+    assert found(check(wrapped_table(name), exported, stage="format")) == [
+        ("protected", "preamble")
+    ]

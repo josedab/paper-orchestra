@@ -253,3 +253,30 @@ def test_a_format_pass_that_rounds_an_siunitx_column_is_rejected(
     assert agent.current_tex == draft
     assert agent.format_worklogs["v1"]["outcome"] == "REJECTED_GATES:format_content"
     assert (tmp_path / "work" / "final_refined_paper.tex").read_text() == draft
+
+
+def test_a_format_pass_that_wraps_a_table_in_adjustbox_is_accepted(
+    tmp_path, monkeypatch, fake_tex
+):
+    table = "\\begin{tabular}{lrr}\nA & 2 & 5 \\\\\n\\end{tabular}"
+    draft = document(f"Results \\citep{{Hu2022Lora}}.\n{table}")
+    wrapped = draft.replace(
+        "\\begin{document}", "\\usepackage{adjustbox}\n\\begin{document}"
+    ).replace(
+        table,
+        "\\begin{adjustbox}{max width=\\linewidth}\n" + table + "\n\\end{adjustbox}",
+    )
+
+    agent, _, _ = refine(
+        tmp_path,
+        monkeypatch,
+        [],
+        [GOOD],
+        formatting_review=TOO_WIDE,
+        format_replies=["```latex\n" + wrapped + "\n```"],
+        max_reflections=0,
+        draft=draft,
+    )
+
+    assert agent.current_tex.strip() == wrapped.strip()
+    assert agent.format_worklogs["v1"]["outcome"] == "ACCEPTED_COMPILE_SUCCESS"

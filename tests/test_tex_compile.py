@@ -129,3 +129,64 @@ def test_a_section_draft_with_a_figure_passes_the_gate_with_each_shipped_templat
 
     assert checked.tex == draft
     assert (tmp_path / "template.pdf").stat().st_size > 0
+
+
+WIDE_TABLE = (
+    "\\begin{table}[t]\n\\centering\n\\begin{tabular}{llrr}\n\\toprule\n"
+    "Group & Model & Base & Ours \\\\\n\\midrule\n"
+    "\\multirow{2}{*}{Adapters} & Sparse & 0.71 & 0.78 \\\\\n"
+    " & Dense & 0.69 & 0.74 \\\\\n\\bottomrule\n\\end{tabular}\n"
+    "\\caption{Accuracy per method.}\\label{tab:acc}\n\\end{table}\n\n"
+)
+
+
+def paper_with_wide_table(template):
+    source = (TEMPLATES / template / "template.tex").read_text()
+    written = re.sub(
+        r"(?m)^([A-Z][^\n%]* here\.)$",
+        "One plain sentence.",
+        source.replace("Introduction here.", "We study adapters \\citep{Good2024}."),
+    )
+    return written.replace(
+        "\\section{Conclusion}", WIDE_TABLE + "\\section{Conclusion}"
+    ).replace(
+        "\\begin{document}",
+        "\\usepackage{booktabs}\n\\usepackage{multirow}\n\\begin{document}",
+    )
+
+
+def fitted(paper):
+    return (
+        paper.replace("\\begin{document}", "\\usepackage{adjustbox}\n\\begin{document}")
+        .replace(
+            "\\begin{tabular}",
+            "\\begin{adjustbox}{max width=\\linewidth}\n\\begin{tabular}",
+        )
+        .replace("\\end{tabular}", "\\end{tabular}\n\\end{adjustbox}")
+        .replace("\\toprule", "\\toprule[1pt]")
+        .replace("\\midrule", "\\midrule[.6pt]")
+        .replace(" & Dense", "\\addlinespace[2pt]\n & Dense")
+        .replace("\\multirow{2}{*}", "\\multirow[t]{2}{1.5cm}")
+    )
+
+
+@pytest.mark.parametrize("template", ["cvpr2025", "iclr2025"])
+def test_a_format_pass_that_fits_a_wide_table_passes_the_gate_with_each_shipped_template(
+    tmp_path, template
+):
+    shutil.copytree(TEMPLATES / template, tmp_path, dirs_exist_ok=True)
+    (tmp_path / "references.bib").write_text(REFERENCE)
+    paper = paper_with_wide_table(template)
+
+    checked = gate_rewrite(
+        fitted(paper),
+        stage="format",
+        original=paper,
+        citation_keys=frozenset({"Good2024"}),
+        cwd=tmp_path,
+        stem="template",
+        repair=lambda note: pytest.fail(f"the gate rejected a layout fix:\n{note}"),
+    )
+
+    assert checked.tex == fitted(paper)
+    assert (tmp_path / "template.pdf").stat().st_size > 0
