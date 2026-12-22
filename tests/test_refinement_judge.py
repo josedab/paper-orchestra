@@ -1,3 +1,4 @@
+import itertools
 import json
 import random
 import sys
@@ -13,6 +14,7 @@ from methods.agents.content_refinement_agent import ContentRefinementAgent
 from methods.prompts.content_refinement_agent import (
     content_refinement_agent_system_prompt,
 )
+from methods.run_report import attached_details
 from utils import llm
 from utils.llm import _core
 
@@ -24,6 +26,7 @@ DRAFT = (
     "\\documentclass{article}\n\\begin{document}\nAccuracy is 0.78.\n\\end{document}"
 )
 REVISED = DRAFT.replace("Accuracy is 0.78.", "Held-out accuracy is 0.78.")
+SECOND = REVISED.replace("Held-out accuracy", "Held-out top-1 accuracy")
 REVIEW = {"Overall": 5, "Soundness": 3}
 UNAVAILABLE = llm.CallFailed(llm.parse_model(REVIEWER), 5, False, "503")
 NO_ISSUES = {"figure_and_tables": {}, "other_issues": []}
@@ -259,7 +262,7 @@ def test_a_config_error_from_the_judge_reaches_the_caller(tmp_path, monkeypatch)
 def test_run_accepts_only_through_judge_revision(tmp_path, monkeypatch):
     decided = []
 
-    def judge_revision(old_tex, new_tex, compare):
+    def judge_revision(old_tex, new_tex, compare, verdicts=None):
         decided.append((old_tex, new_tex))
         return "REJECTED_NOT_PREFERRED", {"old_first": ["old"], "new_first": ["old"]}
 
@@ -434,3 +437,60 @@ def test_the_journal_records_the_resolved_reviewer(fake_agents, paper_dirs):
     )
 
     assert fake_agents.counts == first_run
+
+
+def worklog(tmp_path):
+    return json.loads(
+        (tmp_path / "work" / "content_refinement_worklog.json").read_text()
+    )
+
+
+def test_a_config_error_in_the_review_keeps_the_round_and_its_verdicts(
+    tmp_path, monkeypatch
+):
+    missing = llm.ConfigError("Missing COPILOT_GITHUB_TOKEN.")
+
+    with pytest.raises(llm.ConfigError) as caught:
+        refine(tmp_path, monkeypatch, prefers_new, reviews=[REVIEW, missing])
+
+    interrupted = {
+        "outcome": "INTERRUPTED",
+        "old_first": ["new"] * 3,
+        "new_first": ["new"] * 3,
+    }
+    assert worklog(tmp_path)["v1"]["outcome"] == "INTERRUPTED"
+    assert worklog(tmp_path)["v1"]["judge"]["new_first"] == ["new"] * 3
+    details = attached_details(caught.value)
+    assert (details["writer_model"], details["reviewer_model"]) == (WRITER, REVIEWER)
+    assert details["judge_independent"] is True
+    assert details["judge_verdicts"] == {"v1": interrupted}
+    assert details["revisions_accepted"] == 0
+
+
+def test_a_config_error_mid_judgment_keeps_every_verdict_so_far(tmp_path, monkeypatch):
+    calls = itertools.count(1)
+
+    def fails_on_the_eighth_judgment(new_shown_first):
+        if next(calls) == 8:
+            raise llm.ConfigError("Missing COPILOT_GITHUB_TOKEN.")
+        return prefers_new(new_shown_first)
+
+    with pytest.raises(llm.ConfigError) as caught:
+        refine(
+            tmp_path,
+            monkeypatch,
+            fails_on_the_eighth_judgment,
+            candidates=[REVISED, SECOND],
+            max_reflections=2,
+        )
+
+    assert attached_details(caught.value)["judge_verdicts"] == {
+        "v1": {
+            "outcome": "ACCEPTED_JUDGE_PREFERRED",
+            "old_first": ["new"] * 3,
+            "new_first": ["new"] * 3,
+        },
+        "v2": {"outcome": "INTERRUPTED", "old_first": ["new"], "new_first": []},
+    }
+    assert worklog(tmp_path)["v2"]["outcome"] == "INTERRUPTED"
+    assert worklog(tmp_path)["v2"]["judge"]["old_first"] == ["new"]
