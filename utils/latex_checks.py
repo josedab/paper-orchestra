@@ -235,7 +235,7 @@ def check_rewrite(
 class _Document:
     def __init__(self, text: str):
         self.text = text
-        self.live = _blank_comments_and_verbatim(text)
+        self.live = _mask_comments_and_verbatim(text)
         begin = re.search(r"\\begin\s*\{document\}", self.live)
         self.begin = begin.start() if begin else len(self.live)
         self.body_start = begin.end() if begin else len(self.live)
@@ -251,7 +251,7 @@ class _Document:
         return self.text.count("\n", 0, position) + 1
 
     def fixed(self, start: int, end: int) -> str:
-        return " ".join(self.live[start:end].split())
+        return _normal(self.live[start:end])
 
     @property
     def first_slot(self) -> int:
@@ -272,42 +272,71 @@ class _Section:
     title: str
 
 
-def _blank(characters: list, start: int, end: int) -> None:
-    for index in range(start, end):
-        if characters[index] != "\n":
-            characters[index] = " "
+_JOIN = "\ue000"
+_INERT = str.maketrans({char: chr(0xE001 + i) for i, char in enumerate("\\{}%$&#^_~")})
+_URL_COMMANDS = {"url", "path", "nolinkurl", "href"}
 
 
-def _blank_comments_and_verbatim(text: str) -> str:
+def _unjoined(text: str) -> str:
+    return text.replace(_JOIN, "")
+
+
+def _normal(text: str) -> str:
+    return " ".join(_unjoined(text).split())
+
+
+def _mask_comments_and_verbatim(text: str) -> str:
+    """A comment, its line ending and the next line's indentation become _JOIN,
+    because TeX reads nothing there. Verbatim and URL text keeps its characters
+    with TeX's special ones made inert, so it is still compared as content."""
     characters = list(text)
+
+    def inert(start: int, end: int) -> None:
+        for position in range(start, end):
+            characters[position] = characters[position].translate(_INERT)
+
     index, length = 0, len(text)
     while index < length:
         character = text[index]
         if character == "%":
             end = text.find("\n", index)
-            end = length if end == -1 else end
-            _blank(characters, index, end)
+            end = length if end == -1 else end + 1
+            while end < length and text[end] in " \t":
+                end += 1
+            characters[index:end] = _JOIN * (end - index)
             index = end
         elif character == "\\":
             word = _CONTROL_WORD.match(text, index)
             if word is None:
                 index += 2
                 continue
-            index = word.end()
-            if word.group(1) == "verb":
-                if index < length and text[index] == "*":
-                    index += 1
+            name, index = word.group(1), word.end()
+            if name == "verb" or (
+                name in _URL_COMMANDS and text[index : index + 1] != "{"
+            ):
+                index += name == "verb" and text[index : index + 1] == "*"
                 if index < length:
                     end = text.find(text[index], index + 1)
                     end = length if end == -1 else end
-                    _blank(characters, index + 1, end)
+                    inert(index + 1, end)
                     index = end + 1
-            elif word.group(1) == "begin":
-                name = re.compile(r"\s*\{([^{}]*)\}").match(text, index)
-                if name and name.group(1) in _OPAQUE_ENVIRONMENTS:
-                    end = text.find(f"\\end{{{name.group(1)}}}", name.end())
+            elif name in _URL_COMMANDS:
+                depth, end = 0, index
+                while end < length:
+                    depth += {"{": 1, "}": -1}.get(text[end], 0)
+                    if depth == 0:
+                        break
+                    end += 1
+                inert(index + 1, end)
+                index = end + 1
+            elif name == "begin":
+                environment = re.compile(r"\s*\{([^{}]*)\}").match(text, index)
+                if environment and environment.group(1) in _OPAQUE_ENVIRONMENTS:
+                    end = text.find(
+                        f"\\end{{{environment.group(1)}}}", environment.end()
+                    )
                     end = length if end == -1 else end
-                    _blank(characters, name.end(), end)
+                    inert(environment.end(), end)
                     index = end
         else:
             index += 1
@@ -514,9 +543,7 @@ def _top_level_regions(
                 )
                 title = _braced_group(live, header)
                 if title is not None:
-                    sections.append(
-                        (index, title.after, " ".join(_inner(live, title).split()))
-                    )
+                    sections.append((index, title.after, _normal(_inner(live, title))))
                     index = title.after
                     continue
             index = after
@@ -553,8 +580,8 @@ def _citations(live: str):
         if keys is None:
             continue
         for key in _inner(live, keys).split(","):
-            if key.strip():
-                yield name, key.strip()
+            if _normal(key):
+                yield name, _normal(key)
 
 
 def _citation_problems(document: _Document, citation_keys: frozenset[str]):
@@ -598,11 +625,13 @@ def _includegraphics(live: str) -> Iterator[_Graphic]:
         if target is None:
             continue
         declared = [argument for at, argument in paths if at < word.start()]
-        prefixes = re.findall(r"\{([^{}]*)\}", declared[-1]) if declared else []
+        prefixes = (
+            re.findall(r"\{([^{}]*)\}", _unjoined(declared[-1])) if declared else []
+        )
         chosen = [argument for at, argument in extensions if at < word.start()]
         yield _Graphic(
             word.start(),
-            _inner(live, target).strip().strip('"'),
+            _normal(_inner(live, target)).strip('"'),
             prefixes,
             (
                 [ext.strip() for ext in chosen[-1].split(",") if ext.strip()]
@@ -646,14 +675,14 @@ def _figure_problems(document: _Document, files: frozenset[PurePosixPath]):
 
 def _bibliography(document: _Document) -> list[str]:
     return [
-        " ".join(match.group(0).split())
+        _normal(match.group(0))
         for match in _BIBLIOGRAPHY_COMMAND.finditer(document.live, document.body_start)
     ]
 
 
 def _is_empty(document: _Document, start: int, end: int) -> bool:
-    body = _LEADING_LABELS.sub("", document.live[start:end])
-    return " ".join(body.split()) in _PLACEHOLDERS | {""}
+    body = _LEADING_LABELS.sub("", _unjoined(document.live[start:end]))
+    return _normal(body) in _PLACEHOLDERS | {""}
 
 
 class _PreambleCommand(NamedTuple):
@@ -712,18 +741,16 @@ def _locked_preamble(
     original = _comparable_preamble(before, free)
     candidate = _comparable_preamble(after, free)
     if new_packages:
-        loaded = {
-            " ".join(match.group(0).split()) for match in _USEPACKAGE.finditer(original)
-        }
+        loaded = {_normal(match.group(0)) for match in _USEPACKAGE.finditer(original)}
         candidate = _USEPACKAGE.sub(
             lambda match: (
                 ""
-                if " ".join(match.group(0).split()) not in loaded and _addable(match)
+                if _normal(match.group(0)) not in loaded and _addable(match)
                 else match.group(0)
             ),
             candidate,
         )
-    if " ".join(original.split()) == " ".join(candidate.split()):
+    if _normal(original) == _normal(candidate):
         return []
     allowed = (
         ", except that new \\usepackage lines may load "
@@ -796,10 +823,12 @@ def _literature_problems(before: _Document, after: _Document) -> list[Problem]:
     else:
         for old, new in zip(before.sections, after.sections):
             if old.title.lower() in _LITERATURE_SECTIONS:
-                labels = _LEADING_LABELS.match(before.live[old.header_end : old.end])
-                kept = labels is None or " ".join(
-                    after.live[new.header_end : new.end].split()
-                ).startswith(" ".join(labels.group(0).split()))
+                labels = _LEADING_LABELS.match(
+                    _unjoined(before.live[old.header_end : old.end])
+                )
+                kept = labels is None or _normal(
+                    after.live[new.header_end : new.end]
+                ).startswith(_normal(labels.group(0)))
                 same = kept and before.fixed(old.start, old.header_end) == after.fixed(
                     new.start, new.header_end
                 )
@@ -835,10 +864,7 @@ def _sections_problems(before: _Document, after: _Document) -> list[Problem]:
         found = _preamble_command(before, command)
         if found is None:
             free[command] = "drop"
-        elif (
-            " ".join(before.live[found.value_start : found.value_end].split())
-            in placeholders
-        ):
+        elif _normal(before.live[found.value_start : found.value_end]) in placeholders:
             free[command] = "value"
     slots, candidates = (
         before.sections + before.appendix,
@@ -920,7 +946,7 @@ def _sections_problems(before: _Document, after: _Document) -> list[Problem]:
 
 def _labels(document: _Document, section: _Section) -> set[str]:
     return {
-        " ".join(label.split())
+        _normal(label)
         for label in re.findall(
             r"\\label\s*\{([^{}]*)\}", document.live[section.header_end : section.end]
         )
@@ -1225,7 +1251,7 @@ def _float_name(kind: str, tokens: tuple) -> str:
 def _figure_paths(document: _Document, files) -> Callable[[str], str]:
     paths = list(_command_arguments(document.live, "graphicspath"))
     extensions = list(_command_arguments(document.live, "DeclareGraphicsExtensions"))
-    prefixes = re.findall(r"\{([^{}]*)\}", paths[-1][1]) if paths else []
+    prefixes = re.findall(r"\{([^{}]*)\}", _unjoined(paths[-1][1])) if paths else []
     search = (
         [ext.strip() for ext in extensions[-1][1].split(",") if ext.strip()]
         if extensions
@@ -1236,10 +1262,10 @@ def _figure_paths(document: _Document, files) -> Callable[[str], str]:
 
 def _content_problems(before: _Document, after: _Document, files) -> list[Problem]:
     old, old_floats = _content_tokens(
-        before.live[before.body_start :], _figure_paths(before, files), True
+        _unjoined(before.live[before.body_start :]), _figure_paths(before, files), True
     )
     new, new_floats = _content_tokens(
-        after.live[after.body_start :], _figure_paths(after, files), True
+        _unjoined(after.live[after.body_start :]), _figure_paths(after, files), True
     )
     problems = []
     if old != new:
