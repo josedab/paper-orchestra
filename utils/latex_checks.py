@@ -1280,8 +1280,9 @@ def _column_material(spec: str, figure: Callable[[str], str]) -> list[_Token]:
         character = spec[index]
         group = _braced_group(spec, index + 1) if character in "@!<>*" else None
         if character in "@!<>" and group is not None:
-            tokens.append(("column", character))
-            tokens += _content_tokens(_inner(spec, group), figure, False)[0]
+            printed = _content_tokens(_inner(spec, group), figure, False)[0]
+            if printed:
+                tokens += [("column", character), *printed]
             index = group.after
         elif character == "*" and group is not None:
             body = _braced_group(spec, group.after)
