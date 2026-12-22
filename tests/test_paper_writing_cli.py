@@ -10,6 +10,8 @@ from methods import paper_writer
 from methods.agents import literature_review_agent
 from utils import llm
 
+pytestmark = pytest.mark.usefixtures("fake_tex")
+
 
 def cli_argv(run_dir, template_dir, output_dir):
     return [
@@ -134,7 +136,9 @@ def run_real_literature_agent(monkeypatch, titles):
 
     def synthesize(self, outline, papers, cutoff_date):
         synthesized.append([paper.title for paper in papers])
-        return "\\section{Introduction}\n"
+        return self.context_files["template.tex"].replace(
+            "Introduction here.", "Adapters train few weights."
+        )
 
     monkeypatch.setattr(paper_writer, "HybridLiteratureAgent", agent)
     monkeypatch.setattr(agent, "_collect_search_tasks", lambda self, outline: [task])

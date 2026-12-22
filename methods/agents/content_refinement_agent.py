@@ -30,6 +30,7 @@ from methods.prompts.content_refinement_agent import (
     content_refinement_agent_system_prompt,
 )
 from methods.run_report import StageOutcome, describe
+from methods.rewrite_gate import Rejected, gate_rewrite
 
 
 class ReviewFailed(RuntimeError):
@@ -126,7 +127,7 @@ class ContentRefinementAgent:
         self.degradations = []
         self.reviews_failed = 0
         self.revisions_attempted = 0
-        self.revisions_uncompilable = 0
+        self.revisions_rejected = 0
 
     def _read_file(self, path: str) -> str:
         with open(path, "r", encoding="utf-8") as f:
@@ -239,6 +240,18 @@ Respond in JSON format with the following structure:
 
         return _normalized_formatting_review(formatting_review)
 
+    def _revise(
+        self, pdf_bytes: bytes, prompt: str, repair_note: str | None = None
+    ) -> dict:
+        return json.loads(
+            llm.generate(
+                self.model_name,
+                [llm.Pdf(pdf_bytes), prompt, *([repair_note] if repair_note else [])],
+                system=self.system_prompt,
+                parse=llm.parse_json_and_latex,
+            )
+        )
+
     def _extract_scores(self, review: dict) -> dict:
         return {
             axis: score
@@ -263,6 +276,7 @@ Respond in JSON format with the following structure:
             "experimental_log": self._read_file(self.experimental_log_path),
             "citations": self._read_file(self.citation_map_path),
         }
+        citation_keys = frozenset(json.loads(context_files["citations"]))
 
         # --- STEP 0: Initial Compilation & Baseline Review ---
         print("\n=== Initial Baseline Review ===")
@@ -273,10 +287,7 @@ Respond in JSON format with the following structure:
         ) as f:
             f.write(self.current_tex)
 
-        compile_latex(self.work_dir, initial_pdf_path, "initial_draft")
-        print(f" >> Initial PDF saved to {initial_pdf_path}")
-
-        if not os.path.exists(initial_pdf_path):
+        if not compile_latex(self.work_dir, initial_pdf_path, "initial_draft").ok:
             print(" >> Error: Initial PDF failed to compile. Cannot review.")
             return f" >> Error: Initial PDF '{initial_pdf_path}' failed to compile. Cannot review."
 
@@ -347,14 +358,7 @@ INSTRUCTION:
 
             print(" >> calling Refinement Agent...")
             try:
-                parsed = json.loads(
-                    llm.generate(
-                        self.model_name,
-                        [llm.Pdf(pdf_bytes), user_prompt_text],
-                        system=self.system_prompt,
-                        parse=llm.parse_json_and_latex,
-                    )
-                )
+                parsed = self._revise(pdf_bytes, user_prompt_text)
 
                 new_tex = parsed["latex"]
                 if not new_tex:
@@ -363,21 +367,37 @@ INSTRUCTION:
                     )
                     break
 
-                with open(
-                    os.path.join(self.work_dir, f"{cur_filename}.tex"),
-                    "w",
-                    encoding="utf-8",
-                ) as f:
-                    f.write(new_tex)
+                print(" >> Checking and compiling the new draft...")
+                replies = [parsed]
 
-                print(" >> Compiling new draft...")
-                compile_latex(self.work_dir, cur_pdf_path, cur_filename)
+                def repair(note):
+                    replies.append(self._revise(pdf_bytes, user_prompt_text, note))
+                    return replies[-1]["latex"]
 
-                if not os.path.exists(cur_pdf_path):
-                    print(" >> Compilation Failed. Retrying with previous version...")
-                    self.revisions_uncompilable += 1
-                    self._degrade(f"revision {i+1} did not compile")
+                checked = gate_rewrite(
+                    new_tex,
+                    stage="refinement",
+                    original=self.current_tex,
+                    citation_keys=citation_keys,
+                    cwd=self.work_dir,
+                    stem=cur_filename,
+                    repair=repair,
+                )
+                parsed = replies[-1]
+                if isinstance(checked, Rejected):
+                    print(f" >> {checked.outcome}. Keeping the previous version.")
+                    self.revisions_rejected += 1
+                    self._degrade(f"revision {i+1} was discarded: {checked.outcome}")
+                    self.worklogs[f"v{i+1}"] = {
+                        "round": i + 1,
+                        "agent_plan": parsed["json"],
+                        "outcome": checked.outcome,
+                        **checked.details(),
+                    }
+                    with open(worklog_save_path, "w", encoding="utf-8") as f:
+                        json.dump(self.worklogs, f, indent=4)
                     continue
+                new_tex, cur_pdf_path = checked.tex, checked.pdf_path
 
                 print(f" >> New PDF saved to {cur_pdf_path}")
 
@@ -595,38 +615,30 @@ block.
                     new_tex = raw_response.strip()
 
                 candidate_tex_name = f"formatted_candidate_v{fmt_i+1}"
-                candidate_tex_path = os.path.join(
-                    self.work_dir, f"{candidate_tex_name}.tex"
+                checked = gate_rewrite(
+                    new_tex,
+                    stage="format",
+                    original=self.current_tex,
+                    citation_keys=citation_keys,
+                    cwd=self.work_dir,
+                    stem=candidate_tex_name,
+                    repair=lambda note: llm.generate(
+                        self.model_name, [prompt, note], parse=llm.parse_latex
+                    ),
                 )
-                candidate_pdf_path = os.path.join(
-                    self.work_dir, f"{candidate_tex_name}.pdf"
-                )
-
-                with open(candidate_tex_path, "w", encoding="utf-8") as f:
-                    f.write(new_tex)
-
-                compile_latex(self.work_dir, candidate_pdf_path, candidate_tex_name)
-
-                if os.path.exists(candidate_pdf_path):
-                    print(f" >> Formatting iteration {fmt_i+1} compiled successfully.")
-                    self.current_tex = new_tex
-                    final_valid_pdf_path = candidate_pdf_path
-
-                    log_entry = {
-                        "outcome": "ACCEPTED_COMPILE_SUCCESS",
-                        "formatting_feedback": formatting_review,
-                    }
-                    self.format_worklogs[f"v{fmt_i+1}"] = log_entry
+                if isinstance(checked, Rejected):
+                    print(f" >> Formatting iteration {fmt_i+1}: {checked.outcome}.")
+                    self._degrade(f"formatting fix was discarded: {checked.outcome}")
+                    log_entry = {"outcome": checked.outcome, **checked.details()}
                 else:
-                    print(
-                        f" >> Formatting iteration {fmt_i+1} failed to compile. Skipping."
-                    )
-                    self._degrade("formatting fix did not compile")
-                    log_entry = {
-                        "outcome": "REJECTED_COMPILE_FAILURE",
-                        "formatting_feedback": formatting_review,
-                    }
-                    self.format_worklogs[f"v{fmt_i+1}"] = log_entry
+                    print(f" >> Formatting iteration {fmt_i+1} passed the gates.")
+                    self.current_tex = checked.tex
+                    final_valid_pdf_path = checked.pdf_path
+                    log_entry = {"outcome": "ACCEPTED_COMPILE_SUCCESS"}
+                self.format_worklogs[f"v{fmt_i+1}"] = {
+                    **log_entry,
+                    "formatting_feedback": formatting_review,
+                }
 
                 format_worklog_save_path = os.path.join(
                     self.work_dir, "format_refinement_worklog.json"
@@ -648,10 +660,7 @@ block.
         with open(final_tex_path, "w", encoding="utf-8") as f:
             f.write(self.current_tex)
 
-        if os.path.exists(final_valid_pdf_path):
-            shutil.copy(final_valid_pdf_path, final_pdf_output_path)
-        else:
-            compile_latex(self.work_dir, final_pdf_output_path, "final_refined_paper")
+        shutil.copy(final_valid_pdf_path, final_pdf_output_path)
 
         print(
             f" >> Process Complete. Final Score: {self.current_score}, Final PDF at: {final_pdf_output_path}"
@@ -661,7 +670,7 @@ block.
             {
                 "reviews_failed": self.reviews_failed,
                 "revisions_attempted": self.revisions_attempted,
-                "revisions_uncompilable": self.revisions_uncompilable,
+                "revisions_rejected": self.revisions_rejected,
                 "revisions_accepted": sum(
                     entry["outcome"].startswith("ACCEPTED")
                     for entry in self.worklogs.values()

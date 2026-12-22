@@ -19,13 +19,21 @@ import datetime
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import List, Optional, Dict
 from pydantic import BaseModel
 
 from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
-from methods.run_report import StageFailed, StageOutcome, attach_details, describe
+from methods.rewrite_gate import Rejected, gate_rewrite, writer_workspace
+from methods.run_report import (
+    StageFailed,
+    StageOutcome,
+    attach_details,
+    attached_details,
+    describe,
+)
 from utils import llm
 from utils.scholar_utils import S2Miss, SemanticScholarError, s2_title_search
 
@@ -195,10 +203,28 @@ class HybridLiteratureAgent:
             latex_content = self._synthesize_content(
                 updated_outline, final_papers_list, cutoff_date
             )
+            template = Path(self.context_paths["template.tex"])
+            with writer_workspace(template.parent, references=bibtex_str) as workspace:
+                checked = gate_rewrite(
+                    latex_content,
+                    stage="literature",
+                    original=self.context_files["template.tex"],
+                    citation_keys=frozenset(citation_map),
+                    cwd=workspace,
+                    stem=template.stem,
+                    repair=lambda note: self._synthesize_content(
+                        updated_outline, final_papers_list, cutoff_date, note
+                    ),
+                )
+            if isinstance(checked, Rejected):
+                raise StageFailed(
+                    f"the introduction and related work failed {checked.outcome}",
+                    {"rewrite": checked.details()},
+                )
 
             # --- PHASE 4: SAVING ---
             self._save_outputs(
-                latex_content,
+                checked.tex,
                 bibtex_str,
                 citation_map,
                 updated_outline,
@@ -208,7 +234,7 @@ class HybridLiteratureAgent:
                 f"✅ Done! Literature Review Outputs saved to {self.output_dir}/"
             )
         except Exception as error:
-            attach_details(error, asdict(tally))
+            attach_details(error, {**asdict(tally), **(attached_details(error) or {})})
             raise
         self.outcome = tally.outcome()
 
@@ -547,7 +573,13 @@ class HybridLiteratureAgent:
             )
         return candidates
 
-    def _synthesize_content(self, outline, papers: List[PaperData], cutoff_date: str):
+    def _synthesize_content(
+        self,
+        outline,
+        papers: List[PaperData],
+        cutoff_date: str,
+        repair_note: str | None = None,
+    ):
         paper_keys = [p.citation_key for p in papers]
         papers_payload = [p.model_dump() for p in papers]
 
@@ -571,7 +603,11 @@ class HybridLiteratureAgent:
         user_prompt = "Generate the LaTeX for Introduction and Related Work sections."
         return llm.generate(
             self.model_name,
-            [user_prompt, json.dumps(context_payload)],
+            [
+                user_prompt,
+                json.dumps(context_payload),
+                *([repair_note] if repair_note else []),
+            ],
             system=writer_system_prompt,
             parse=llm.parse_latex,
         )

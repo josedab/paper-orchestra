@@ -7,16 +7,21 @@ import pytest
 from methods.agents import section_writing_agent
 from methods.agents.section_writing_agent import SectionWritingAgent
 
-pytestmark = pytest.mark.usefixtures("hermetic")
+pytestmark = pytest.mark.usefixtures("hermetic", "fake_tex")
 
 
 @pytest.fixture
-def prompts(monkeypatch):
+def prompts(monkeypatch, paper):
     sent = []
 
     def generate(model, parts, **kwargs):
         sent.append(parts)
-        return "\\documentclass{article}"
+        return (
+            Path(paper.template)
+            .read_text()
+            .replace("\\section{Method}", "\\section{Method}\nWe mask weights.")
+            .replace("\\section{Introduction}", "\\section{Introduction}\nAdapters.")
+        )
 
     monkeypatch.setattr(section_writing_agent.llm, "generate", generate)
     return sent

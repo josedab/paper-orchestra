@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import pytest
 
@@ -8,15 +7,17 @@ from methods.agents import content_refinement_agent
 from methods.agents.content_refinement_agent import ContentRefinementAgent
 from utils import llm
 
-pytestmark = pytest.mark.usefixtures("hermetic")
+pytestmark = pytest.mark.usefixtures("hermetic", "fake_tex")
 DRAFT = "\\documentclass{article}\\begin{document}draft\\end{document}"
+REVISED = DRAFT.replace("draft", "revised")
+FORMATTED = REVISED.replace("revised", "\\noindent revised")
 GOOD = {"Overall": 5, "Soundness": 3}
 UNAVAILABLE = llm.CallFailed(llm.parse_model("gemini:fake"), 5, False, "503")
 NO_ISSUES = {"figure_and_tables": {}, "other_issues": []}
 REPLIES = {
-    "refinement": json.dumps({"json": {"plan": "revise"}, "latex": "revised tex"}),
+    "refinement": json.dumps({"json": {"plan": "revise"}, "latex": REVISED}),
     "formatting_review": NO_ISSUES,
-    "formatting_fix": "```latex\nformatted\n```",
+    "formatting_fix": f"```latex\n{FORMATTED}\n```",
 }
 
 
@@ -27,13 +28,13 @@ def run_refinement(
     failures={},
     replies={},
     max_reflections=1,
-    compiles=lambda name: True,
 ):
     reviews = iter(reviews)
     calls = {
         llm.parse_json_and_latex: "refinement",
         llm.parse_json: "formatting_review",
         None: "formatting_fix",
+        llm.parse_latex: "formatting_fix",
     }
 
     def review(text, model_name):
@@ -45,22 +46,23 @@ def run_refinement(
         return outcome
 
     def generate(model, parts, **kwargs):
-        call = calls[kwargs.get("parse")]
+        parse = kwargs.get("parse")
+        call = calls[parse]
         if call in failures:
             raise failures[call]
-        return {**REPLIES, **replies}[call]
+        reply = {**REPLIES, **replies}[call]
+        return parse(reply) if parse is llm.parse_latex else reply
 
     for name, stub in {
-        "compile_latex": lambda cwd, pdf, name: compiles(name)
-        and Path(pdf).write_bytes(b"%PDF"),
         "pdf_to_grid_images": lambda pdf, output_dir: [],
         "load_paper": lambda pdf_path: "paper text",
         "perform_review_agentreview": review,
     }.items():
         monkeypatch.setattr(content_refinement_agent, name, stub)
     monkeypatch.setattr(content_refinement_agent.llm, "generate", generate)
-    for name in ("log.md", "citation_map.json", "guidelines.md"):
+    for name in ("log.md", "guidelines.md"):
         (tmp_path / name).write_text(name)
+    (tmp_path / "citation_map.json").write_text("{}")
     (tmp_path / "draft.tex").write_text(DRAFT)
     agent = ContentRefinementAgent(
         str(tmp_path / "log.md"),
@@ -100,7 +102,7 @@ def test_a_failed_review_never_accepts_a_revision(
     assert agent.outcome.details == {
         "reviews_failed": 1,
         "revisions_attempted": len(outcomes),
-        "revisions_uncompilable": 0,
+        "revisions_rejected": 0,
         "revisions_accepted": 0,
     }
 
@@ -227,7 +229,7 @@ def test_a_malformed_formatting_review_is_a_failed_review(
     )
 
     assert "No critical formatting issues found" not in capsys.readouterr().out
-    assert agent.current_tex == "revised tex"
+    assert agent.current_tex == REVISED
     assert agent.outcome.details["reviews_failed"] == 1
     assert agent.outcome.degraded[0].startswith("formatting review failed")
 
@@ -253,7 +255,7 @@ def test_formatting_issues_in_another_shape_still_get_fixed(
     )
 
     assert "No critical formatting issues found" not in capsys.readouterr().out
-    assert agent.current_tex == "formatted"
+    assert agent.current_tex == FORMATTED
     assert agent.outcome.degraded == ()
 
 
@@ -294,29 +296,33 @@ def test_a_canonical_formatting_review_comes_back_unchanged(tmp_path, monkeypatc
 
 
 def test_uncompilable_revisions_and_formatting_fixes_are_degraded(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, fake_tex
 ):
     issue = {"Figure 1": {"detected_issue": "too wide", "suggested_fix": "scale"}}
+    fake_tex.fails = lambda name: name != "initial_draft"
+    layout_only = DRAFT.replace("draft", "\\noindent draft")
 
     agent = run_refinement(
         tmp_path,
         monkeypatch,
         [GOOD],
-        replies={"formatting_review": {"figure_and_tables": issue}},
+        replies={
+            "formatting_review": {"figure_and_tables": issue},
+            "formatting_fix": f"```latex\n{layout_only}\n```",
+        },
         max_reflections=3,
-        compiles=lambda name: name == "initial_draft",
     )
 
     assert agent.outcome.degraded == (
-        "revision 1 did not compile",
-        "revision 2 did not compile",
-        "revision 3 did not compile",
-        "formatting fix did not compile",
+        "revision 1 was discarded: REJECTED_GATES:compile",
+        "revision 2 was discarded: REJECTED_GATES:compile",
+        "revision 3 was discarded: REJECTED_GATES:compile",
+        "formatting fix was discarded: REJECTED_GATES:compile",
     )
     assert agent.outcome.details == {
         "reviews_failed": 0,
         "revisions_attempted": 3,
-        "revisions_uncompilable": 3,
+        "revisions_rejected": 3,
         "revisions_accepted": 0,
     }
     assert agent.current_tex == DRAFT
@@ -344,10 +350,7 @@ def test_a_failed_baseline_review_still_writes_an_empty_content_worklog(
     assert json.loads(worklog.read_text()) == {}
 
 
-def test_a_missing_input_file_raises(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        content_refinement_agent, "compile_latex", lambda cwd, pdf, name: None
-    )
+def test_a_missing_input_file_raises(tmp_path):
     (tmp_path / "draft.tex").write_text(DRAFT)
     agent = ContentRefinementAgent(
         str(tmp_path / "log.md"),

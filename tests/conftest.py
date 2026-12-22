@@ -1,6 +1,8 @@
 import base64
 import hashlib
 import json
+import os
+import shutil
 import socket
 import sys
 from pathlib import Path
@@ -95,6 +97,30 @@ PAPER_FILES = {
         json.dumps([{"name": "accuracy.png", "caption": "Accuracy per method."}]),
     ),
 }
+
+
+TEX_REQUIRED = "PAPER_ORCHESTRA_REQUIRE_TEX"
+
+
+def pytest_runtest_setup(item):
+    if item.get_closest_marker("tex") is None:
+        return
+    missing = [tool for tool in ("pdflatex", "bibtex") if shutil.which(tool) is None]
+    if not missing:
+        return
+    reason = f"{' and '.join(missing)} not on PATH"
+    if os.environ.get(TEX_REQUIRED):
+        pytest.fail(f"{reason}, and {TEX_REQUIRED} forbids skipping", pytrace=False)
+    pytest.skip(reason)
+
+
+def pytest_collection_finish(session):
+    if os.environ.get(TEX_REQUIRED) and not any(
+        item.get_closest_marker("tex") for item in session.items
+    ):
+        raise pytest.UsageError(
+            f"{TEX_REQUIRED} is set, but no collected test is marked tex"
+        )
 
 
 @pytest.fixture
@@ -244,6 +270,8 @@ def _fingerprint(data):
 
 
 import json
+import re
+import subprocess
 import threading
 from collections import Counter
 from pathlib import Path
@@ -434,7 +462,10 @@ def fake_agents(monkeypatch):
 def paper_dirs(tmp_path):
     template_dir = tmp_path / "template"
     template_dir.mkdir()
-    (template_dir / "template.tex").write_text("\\documentclass{article}\n")
+    (template_dir / "template.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}\n\\section{Introduction}\n"
+        "Introduction here.\n\\end{document}\n"
+    )
     (template_dir / "guidelines.md").write_text("Eight pages.\n")
     (template_dir / "references.bib").write_text("@article{template2024}\n")
     (template_dir / "conference.sty").write_text("% style\n")
@@ -519,3 +550,62 @@ def misconfigured_calls():
     timer.cancel()
     if timer.is_alive():
         timer.join()
+
+
+@pytest.fixture
+def fake_tex(monkeypatch):
+    tex = SimpleNamespace(
+        commands=[],
+        listings=[],
+        environments=[],
+        pdf_bytes=b"%PDF-1.4\n",
+        first_pass_only=False,
+        log_lines=[],
+        pdflatex_status=0,
+        blg_lines=[],
+        timeout_on=None,
+        missing_program=None,
+        fails=lambda name: False,
+    )
+
+    def run(command, cwd=None, timeout=None, env=None, **kwargs):
+        program, name = command[0], Path(command[-1]).stem
+        directory = Path(cwd)
+        tex.commands.append((program, name))
+        tex.listings.append(sorted(path.name for path in directory.iterdir()))
+        tex.environments.append(env)
+        if program == tex.missing_program:
+            raise FileNotFoundError(2, "No such file or directory", program)
+        if program == tex.timeout_on:
+            raise subprocess.TimeoutExpired(command, timeout)
+        if program == "pdflatex":
+            aux = directory / f"{name}.aux"
+            first_pass = not aux.exists()
+            aux.write_text("\\relax\n")
+            if tex.pdf_bytes is not None and (first_pass or not tex.first_pass_only):
+                (directory / f"{name}.pdf").write_bytes(tex.pdf_bytes)
+            error = ["! Undefined control sequence."] if tex.fails(name) else []
+            (directory / f"{name}.log").write_text(
+                "".join(f"{line}\n" for line in [*error, *tex.log_lines])
+                + f"Output written on {name}.pdf (1 page).\n"
+            )
+            status = 1 if error else tex.pdflatex_status
+            return subprocess.CompletedProcess(command, status, "", "")
+        source = (directory / f"{name}.tex").read_text()
+        missing = [
+            f"{database.strip()}.bib"
+            for databases in re.findall(r"\\bibliography\{([^}]*)\}", source)
+            for database in databases.split(",")
+            if not (directory / f"{database.strip()}.bib").exists()
+        ]
+        (directory / f"{name}.bbl").write_text(
+            "\\begin{thebibliography}{1}\n\\end{thebibliography}\n"
+        )
+        (directory / f"{name}.blg").write_text(
+            "".join(f"I couldn't open database file {bib}\n" for bib in missing)
+            + "".join(f"{line}\n" for line in tex.blg_lines)
+        )
+        return subprocess.CompletedProcess(command, 2 if missing else 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return tex

@@ -32,17 +32,11 @@ def test_clean_run_publishes_the_final_paper(fake_agents, paper_dirs, use_plotti
 
 
 @pytest.mark.parametrize("use_plotting", [False, True])
-@pytest.mark.parametrize(
-    "failure, section_calls", [("exception", 1), ("broken_draft", 2)]
-)
-def test_refinement_failure_retries_from_the_stage_at_fault(
-    fake_agents, paper_dirs, use_plotting, failure, section_calls
+def test_refinement_failure_retries_only_refinement(
+    fake_agents, paper_dirs, use_plotting
 ):
     run_dir, template_dir = paper_dirs
-    if failure == "exception":
-        fake_agents.raise_on["ContentRefinementAgent"] = 1
-    else:
-        fake_agents.broken_draft_on = 1
+    fake_agents.raise_on["ContentRefinementAgent"] = 1
 
     assert paper_writer.write_single_paper(
         str(run_dir), str(template_dir), use_plotting=use_plotting
@@ -52,7 +46,7 @@ def test_refinement_failure_retries_from_the_stage_at_fault(
         OutlineAgent=1,
         HybridLiteratureAgent=1,
         PlottingAgent=int(use_plotting),
-        SectionWritingAgent=section_calls,
+        SectionWritingAgent=1,
         ContentRefinementAgent=2,
     )
 
@@ -67,19 +61,84 @@ def test_refinement_without_a_toolchain_keeps_the_draft(fake_agents, paper_dirs)
     assert fake_agents.counts["ContentRefinementAgent"] == 2
 
 
-def test_compile_log_shipped_by_the_template_never_deletes_the_draft(
-    fake_agents, paper_dirs
+def test_a_failed_refinement_never_deletes_the_checked_draft(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    fake_agents.broken_draft_on = 1
+
+    assert not paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert fake_agents.counts["SectionWritingAgent"] == 1
+    assert fake_agents.counts["ContentRefinementAgent"] == 3
+    assert (run_dir / "latex_writeup" / "raw_draft_paper.tex").exists()
+
+
+SECTION_TEMPLATE = (
+    "\\documentclass{article}\n\\begin{document}\n\\section{Introduction}\n"
+    "Introduction here.\n\\section{Method}\nMethodology here.\n\\end{document}\n"
+)
+
+
+def real_section_writer(monkeypatch, template_dir, *drafts):
+    from methods.agents import section_writing_agent
+
+    (template_dir / "template.tex").write_text(SECTION_TEMPLATE)
+    replies, prompts = iter(drafts), []
+
+    def generate(model, parts, **kwargs):
+        prompts.append("\n".join(part for part in parts if isinstance(part, str)))
+        return next(replies)
+
+    monkeypatch.setattr(
+        paper_writer, "SectionWritingAgent", section_writing_agent.SectionWritingAgent
+    )
+    monkeypatch.setattr(section_writing_agent.llm, "generate", generate)
+    return prompts
+
+
+def section_draft(key):
+    return SECTION_TEMPLATE.replace(
+        "Introduction here.", "Adapters train few weights."
+    ).replace("Methodology here.", f"We mask most weights \\cite{{{key}}}.")
+
+
+def test_a_section_draft_that_keeps_failing_the_checks_fails_its_stage(
+    fake_agents, paper_dirs, monkeypatch, fake_tex
 ):
     run_dir, template_dir = paper_dirs
-    (template_dir / "initial_draft.log").write_text(
-        "!  ==> Fatal error occurred, no output PDF file produced!\n"
+    unknown = section_draft("Unknown2024")
+    prompts = real_section_writer(monkeypatch, template_dir, unknown, unknown)
+
+    assert not paper_writer.write_single_paper(str(run_dir), str(template_dir))
+
+    assert len(prompts) == 2
+    assert "`Unknown2024`" in prompts[1]
+    journal = json.loads((run_dir / "stage_journal.json").read_text())
+    assert "sections" not in journal["stages"]
+    sections = run_report(run_dir)["stages"]["sections"]
+    assert sections["state"] == "failed"
+    assert sections["details"]["rewrite"]["failed_gates"] == ["citations"]
+    assert fake_agents.counts["ContentRefinementAgent"] == 0
+    assert not (run_dir / "latex_writeup" / "raw_draft_paper.tex").exists()
+
+
+def test_a_repaired_section_draft_is_published(
+    fake_agents, paper_dirs, monkeypatch, fake_tex
+):
+    run_dir, template_dir = paper_dirs
+    repaired = section_draft("fake2024")
+    prompts = real_section_writer(
+        monkeypatch, template_dir, section_draft("Unknown2024"), repaired
     )
-    fake_agents.no_toolchain_on = 1
 
     assert paper_writer.write_single_paper(str(run_dir), str(template_dir))
 
-    assert fake_agents.counts["SectionWritingAgent"] == 1
-    assert fake_agents.counts["ContentRefinementAgent"] == 2
+    assert len(prompts) == 2
+    assert (run_dir / "latex_writeup" / "raw_draft_paper.tex").read_text() == repaired
+    assert not [
+        path.name
+        for path in (run_dir / "latex_writeup").iterdir()
+        if path.suffix in (".aux", ".log", ".pdf", ".bbl", ".blg")
+    ]
 
 
 @pytest.mark.parametrize("path_type", [str, Path])

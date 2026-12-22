@@ -16,10 +16,11 @@ import os
 import subprocess
 import json
 import shutil
-import rich
-import traceback
 import subprocess
 import os.path as osp
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
 
 import pymupdf4llm  # type: ignore
 import pymupdf  # type: ignore
@@ -28,6 +29,7 @@ import cv2
 from pypdf import PdfReader  # type: ignore
 
 from utils import llm
+from utils.latex_checks import Problem, bibtex_problems, pdflatex_problems
 
 
 def load_paper(pdf_path, num_pages=None, min_size=100):
@@ -145,88 +147,130 @@ def get_paper_references_from_pdf(
     return extract_reference_from_pdf_text(paper_text, model_name=model_name)
 
 
-def compile_latex(cwd, pdf_file, texfile_name="template", timeout=30):
-    import os, shutil, subprocess, traceback, rich
+_SIDE_FILES = ("aux", "bbl", "blg", "log", "out", "brf", "toc", "lof", "lot")
+_TEX_OVERRIDES = (
+    "TEXINPUTS",
+    "TEXMFHOME",
+    "TEXMF",
+    "TEXMFVAR",
+    "TEXMFCONFIG",
+    "BIBINPUTS",
+    "BSTINPUTS",
+)
 
-    source_pdf = os.path.join(cwd, f"{texfile_name}.pdf")
-    if os.path.exists(source_pdf):
-        os.remove(source_pdf)
 
-    env = dict(os.environ)
-    for var in ["TEXINPUTS", "TEXMFHOME", "TEXMF", "TEXMFVAR", "TEXMFCONFIG"]:
-        env.pop(var, None)
+@dataclass(frozen=True)
+class CommandResult:
+    program: Literal["pdflatex", "bibtex"]
+    status: int | Literal["timeout", "not_started"]
 
-    commands = [
-        ["pdflatex", "-interaction=nonstopmode", f"{texfile_name}.tex"],
-        ["bibtex", texfile_name],
-        ["pdflatex", "-interaction=nonstopmode", f"{texfile_name}.tex"],
-        ["pdflatex", "-interaction=nonstopmode", f"{texfile_name}.tex"],
-    ]
 
-    execution_logs = []
+@dataclass(frozen=True)
+class CompileResult:
+    commands: tuple[CommandResult, ...]
+    pdf_path: str | None
+    problems: tuple[Problem, ...]
 
-    for command in commands:
-        cmd_str = " ".join(command)
+    @property
+    def ok(self) -> bool:
+        return self.pdf_path is not None
+
+
+def compile_latex(cwd, pdf_file, texfile_name="template", timeout=30) -> CompileResult:
+    """Run pdflatex, bibtex, pdflatex, pdflatex. pdf_path is set only when every
+    command exited 0, no log reports a blocking problem, and the final pass wrote
+    the PDF. A failed compile leaves no PDF at either path."""
+    directory = Path(cwd)
+    source = directory / f"{texfile_name}.pdf"
+    destination = Path(pdf_file)
+    log, blg = (directory / f"{texfile_name}.{ext}" for ext in ("log", "blg"))
+    for path in (
+        source,
+        destination,
+        *(directory / f"{texfile_name}.{ext}" for ext in _SIDE_FILES),
+    ):
+        path.unlink(missing_ok=True)
+
+    env = {
+        name: value for name, value in os.environ.items() if name not in _TEX_OVERRIDES
+    }
+    # TeX wraps log lines at 79 columns by default, which splits a long cite key
+    # out of the warning that names it.
+    env["max_print_line"] = "10000"
+    latex = ["pdflatex", "-interaction=nonstopmode", f"{texfile_name}.tex"]
+    commands = (latex, ["bibtex", texfile_name], latex, latex)
+
+    runs, problems = [], []
+    for index, command in enumerate(commands):
+        program = command[0]
+        for stale in (source, log) if program == "pdflatex" else (blg,):
+            stale.unlink(missing_ok=True)
         try:
-            result = subprocess.run(
+            completed = subprocess.run(
                 command,
-                cwd=cwd,
-                capture_output=True,  # Captures stdout/stderr silently
+                cwd=directory,
+                capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=timeout,
                 env=env,
             )
-
-            execution_logs.append(
-                {
-                    "cmd": cmd_str,
-                    "returncode": result.returncode,
-                    "stdout": result.stdout,
-                    "stderr": result.stderr,
-                }
-            )
-
         except subprocess.TimeoutExpired:
-            execution_logs.append(
-                {"cmd": cmd_str, "error": f"TIMEOUT after {timeout}s"}
+            runs.append(CommandResult(program, "timeout"))
+            problems.append(
+                Problem(
+                    "compile", "timeout", f"{program} did not finish within {timeout}s"
+                )
             )
-        except Exception as e:
-            execution_logs.append({"cmd": cmd_str, "error": str(e)})
+            break
+        except OSError as error:
+            runs.append(CommandResult(program, "not_started"))
+            problems.append(
+                Problem(
+                    "compile", "tool_unavailable", f"could not start {program}: {error}"
+                )
+            )
+            break
+        runs.append(CommandResult(program, completed.returncode))
+        if program == "pdflatex":
+            found = pdflatex_problems(
+                _read(log) or completed.stdout, final=index == len(commands) - 1
+            )
+        else:
+            found = bibtex_problems(_read(blg))
+        if completed.returncode != 0 and not found:
+            output = (completed.stderr.strip() or completed.stdout.strip()).splitlines()
+            kind = "latex_error" if program == "pdflatex" else "bibtex_error"
+            message = f"{program} exited with status {completed.returncode}"
+            found = (
+                Problem(
+                    "compile", kind, f"{message}: {output[-1]}" if output else message
+                ),
+            )
+        problems.extend(found)
 
-    has_timeout = any(
-        "error" in log and "TIMEOUT" in log["error"] for log in execution_logs
-    )
-
-    if os.path.exists(source_pdf) and not has_timeout:
-        try:
-            shutil.move(source_pdf, pdf_file)
-        except Exception:
-            rich.print(f"[bold red]Error moving generated PDF to {pdf_file}[/bold red]")
-            print(traceback.format_exc())
-    else:
-        rich.print(
-            f"\n[bold red]❌ PDF Generation Failed (No PDF file produced)[/bold red]"
+    if len(runs) == len(commands) and not problems:
+        if source.is_file() and source.stat().st_size > 0:
+            if source.resolve() != destination.resolve():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(source, destination)
+            return CompileResult(tuple(runs), str(destination), ())
+        problems.append(
+            Problem(
+                "compile", "no_pdf", f"the final pdflatex pass wrote no {source.name}"
+            )
         )
+    source.unlink(missing_ok=True)
+    destination.unlink(missing_ok=True)
+    problems = tuple(dict.fromkeys(problems))
+    print(f" >> {texfile_name}.tex failed to compile:")
+    for problem in problems[:5]:
+        print(f"    {problem}")
+    return CompileResult(tuple(runs), None, problems)
 
-        for log in execution_logs:
-            if "error" in log:
-                header_color = "red"
-            elif log["returncode"] == 0:
-                header_color = "green"
-            else:
-                header_color = "yellow"  # Warning/Error
 
-            rich.print(
-                f"\n[bold {header_color}]---> Ran: {log['cmd']}[/bold {header_color}]"
-            )
-
-            if "error" in log:
-                rich.print(f"[bold red]SYSTEM ERROR: {log['error']}[/bold red]")
-            else:
-                if log["stdout"].strip():
-                    rich.print(f"[dim]{log['stdout'].strip()}[/dim]")
-                if log["stderr"].strip():
-                    rich.print(f"[red]{log['stderr'].strip()}[/red]")
+def _read(path: Path) -> str:
+    return path.read_text(errors="replace") if path.exists() else ""
 
 
 def pdf_to_grid_images(pdf_path, output_dir, scale=2.0):

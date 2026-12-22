@@ -172,12 +172,8 @@ def test_refinement_format_review(gemini_wire, golden, paper, tmp_path, monkeypa
     golden("gemini/refinement_format_review", gemini_wire.requests)
 
 
-def test_refinement_run(gemini_wire, golden, paper, tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        content_refinement_agent,
-        "compile_latex",
-        lambda cwd, pdf_file, texfile_name: Path(pdf_file).write_bytes(PDF),
-    )
+def test_refinement_run(gemini_wire, golden, paper, tmp_path, monkeypatch, fake_tex):
+    fake_tex.pdf_bytes = PDF
     monkeypatch.setattr(
         content_refinement_agent, "pdf_to_grid_images", lambda pdf_path, output_dir: []
     )
@@ -191,6 +187,26 @@ def test_refinement_run(gemini_wire, golden, paper, tmp_path, monkeypatch):
     agent.run(paper.template)
     assert len(gemini_wire.requests) == 2, "refinement call and format-fix call"
     golden("gemini/refinement_run", gemini_wire.requests)
+
+
+def test_format_repair(gemini_wire, paper, tmp_path, monkeypatch, fake_tex):
+    changed = Path(paper.template).read_text().replace("Method}", "Methods}")
+    gemini_wire.reply_text = f"```latex\n{changed}```"
+    monkeypatch.setattr(
+        content_refinement_agent, "pdf_to_grid_images", lambda pdf_path, output_dir: []
+    )
+    agent = _refinement_agent(paper, tmp_path)
+    agent.max_reflections = 0
+    agent._get_peer_review = lambda pdf_path, label: ({"Overall": 5}, 5.0)
+    agent._get_formatting_review = lambda pdf_path, label: {
+        "figure_and_tables": {
+            "Table 1": {"detected_issue": "too wide", "suggested_fix": "resize"}
+        }
+    }
+    agent.run(paper.template)
+    assert len(gemini_wire.requests) == 2, "format-fix call and its repair turn"
+    assert "format rewrite failed" in json.dumps(gemini_wire.requests[1])
+    assert agent.format_worklogs["v1"]["outcome"] == "REJECTED_GATES:format_content"
 
 
 def test_banana_retrieve(gemini_wire, golden, paper_banana):
@@ -311,7 +327,14 @@ def test_sxs_paper(gemini_wire, golden, tmp_path):
     golden("gemini/sxs_paper", gemini_wire.requests)
 
 
-def test_section_writing(gemini_wire, golden, paper, tmp_path):
+def test_section_writing(gemini_wire, golden, paper, tmp_path, fake_tex):
+    filled = (
+        Path(paper.template)
+        .read_text()
+        .replace("\\section{Method}", "\\section{Method}\nWe mask weights.")
+        .replace("\\section{Introduction}", "\\section{Introduction}\nAdapters.")
+    )
+    gemini_wire.reply_text = f"```latex\n{filled}```"
     SectionWritingAgent(
         outline_path=paper.outline,
         template_path=paper.template,
@@ -374,8 +397,12 @@ TEST_FOR_EACH_CALL = {
     ): ("test_refinement_format_review",),
     (
         "methods/agents/content_refinement_agent.py",
+        "ContentRefinementAgent._revise",
+    ): ("test_refinement_run",),
+    (
+        "methods/agents/content_refinement_agent.py",
         "ContentRefinementAgent.run",
-    ): ("test_refinement_run", "test_refinement_run"),
+    ): ("test_refinement_run", "test_format_repair"),
     (
         "utils/paper_banana_utils.py",
         "retrieve_few_shot_examples",
@@ -409,7 +436,7 @@ TEST_FOR_EACH_CALL = {
     ),
     (
         "methods/agents/section_writing_agent.py",
-        "SectionWritingAgent.run",
+        "SectionWritingAgent._write",
     ): ("test_section_writing",),
     (
         "utils/pdf_utils.py",
