@@ -61,9 +61,12 @@ def refine(
     reviews=(REVIEW, REVIEW),
     writer=WRITER,
     reviewer=REVIEWER,
+    providers=("gemini", "copilot"),
+    candidates=(REVISED,),
+    max_reflections=1,
 ):
-    reviews = iter(reviews)
-    seen = SimpleNamespace(revised_by=[], reviewed_by=[], judged=[])
+    reviews, candidates = iter(reviews), iter(candidates)
+    seen = SimpleNamespace(revised_by=[], reviewed_by=[], judged=[], candidate=None)
 
     class Provider:
         def __init__(self, name):
@@ -73,13 +76,14 @@ def refine(
             prompt = "\n".join(part for part in request.parts if isinstance(part, str))
             if request.system == content_refinement_agent_system_prompt:
                 seen.revised_by.append(f"{self.name}:{model_id}")
-                return f'```json\n{{"plan": "revise"}}\n```\n```latex\n{REVISED}\n```'
+                seen.candidate = next(candidates)
+                return f'```json\n{{"plan": "revise"}}\n```\n```latex\n{seen.candidate}\n```'
             if "Analyze the provided page images" in prompt:
                 return json.dumps(NO_ISSUES)
             seen.judged.append((f"{self.name}:{model_id}", request))
             if isinstance(reply, Exception):
                 raise reply
-            return reply(prompt.index(REVISED) < prompt.index(DRAFT))
+            return reply(seen.candidate in prompt.split("--- Paper B ---")[0])
 
     def review(text, model_name):
         seen.reviewed_by.append(model_name)
@@ -88,8 +92,9 @@ def refine(
             raise outcome
         return outcome
 
-    for provider in ("gemini", "copilot"):
-        monkeypatch.setitem(_core._instances, provider, Provider(provider))
+    monkeypatch.setattr(
+        _core, "_instances", {provider: Provider(provider) for provider in providers}
+    )
     monkeypatch.setattr(_core, "_sleep", lambda seconds: None)
     monkeypatch.setattr(
         content_refinement_agent, "pdf_to_grid_images", lambda pdf, output_dir: []
@@ -105,9 +110,9 @@ def refine(
         str(tmp_path / "citation_map.json"),
         str(tmp_path / "guidelines.md"),
         model_name=writer,
-        max_reflections=1,
+        max_reflections=max_reflections,
         work_dir=str(tmp_path / "work"),
-        reviewer_model_name=reviewer,
+        **({} if reviewer is None else {"reviewer_model_name": reviewer}),
     )
     agent.run(str(tmp_path / "draft.tex"))
     return agent, seen
@@ -303,12 +308,16 @@ def test_reviewer_noise_rarely_accepts_a_revision_that_changed_nothing(sigma):
 
 
 @pytest.mark.parametrize(
-    "flags, reviewer",
-    [(["--reviewer_model_name", REVIEWER], REVIEWER), ([], "gemini-3-flash-preview")],
-    ids=["named", "default"],
+    "writer, flags, reviewer",
+    [
+        (WRITER, ["--reviewer_model_name", REVIEWER], REVIEWER),
+        (WRITER, [], "gemini-3-flash-preview"),
+        ("copilot:writer-model", [], "copilot:writer-model"),
+    ],
+    ids=["named", "gemini_writer", "copilot_writer"],
 )
 def test_the_cli_hands_the_reviewer_model_to_the_refinement_stage(
-    fake_agents, paper_dirs, tmp_path, monkeypatch, flags, reviewer
+    fake_agents, paper_dirs, tmp_path, monkeypatch, writer, flags, reviewer
 ):
     run_dir, template_dir = paper_dirs
     built = []
@@ -335,7 +344,7 @@ def test_the_cli_hands_the_reviewer_model_to_the_refinement_stage(
             "--research_cutoff",
             "2024-11",
             "--reflection_model_name",
-            WRITER,
+            writer,
             *flags,
         ],
     )
@@ -344,7 +353,7 @@ def test_the_cli_hands_the_reviewer_model_to_the_refinement_stage(
 
     assert [
         (kwargs["model_name"], kwargs["reviewer_model_name"]) for kwargs in built
-    ] == [(WRITER, reviewer)]
+    ] == [(writer, reviewer)]
 
 
 def test_a_new_reviewer_model_reruns_only_refinement(fake_agents, paper_dirs):
@@ -363,3 +372,65 @@ def test_a_new_reviewer_model_reruns_only_refinement(fake_agents, paper_dirs):
     assert write("copilot:judge-b", resume=True)
 
     assert fake_agents.counts - first_run == Counter({"ContentRefinementAgent": 1})
+
+
+@pytest.mark.parametrize(
+    "writer, reviewer, resolved",
+    [
+        ("gemini:gemini-3.1-pro-preview", None, "gemini-3-flash-preview"),
+        ("gemini-3.1-pro-preview", None, "gemini-3-flash-preview"),
+        ("copilot:gpt-6.3-astra", None, "copilot:gpt-6.3-astra"),
+        ("openai:gpt-5", None, "openai:gpt-5"),
+        ("gpt-5", None, "gpt-5"),
+        (
+            "copilot:gpt-6.3-astra",
+            "copilot:claude-sonnet-5.5",
+            "copilot:claude-sonnet-5.5",
+        ),
+    ],
+)
+def test_an_omitted_reviewer_is_flash_only_for_a_gemini_writer(
+    writer, reviewer, resolved
+):
+    assert content_refinement_agent.resolve_reviewer_model(writer, reviewer) == resolved
+
+
+def test_copilot_only_refinement_without_a_reviewer_stays_on_copilot(
+    tmp_path, monkeypatch, capsys
+):
+    writer = "copilot:writer-model"
+
+    agent, seen = refine(
+        tmp_path,
+        monkeypatch,
+        prefers_new,
+        writer=writer,
+        reviewer=None,
+        providers=("copilot",),
+    )
+
+    assert agent.current_tex == REVISED
+    assert seen.reviewed_by == [writer, writer]
+    assert {model for model, _ in seen.judged} == {writer}
+    assert agent.outcome.details["reviewer_model"] == writer
+    assert agent.outcome.details["judge_independent"] is False
+    assert "not independent" in capsys.readouterr().out
+
+
+def test_the_journal_records_the_resolved_reviewer(fake_agents, paper_dirs):
+    run_dir, template_dir = paper_dirs
+    writer = "copilot:writer-model"
+
+    assert paper_writer.write_single_paper(
+        str(run_dir), str(template_dir), reflection_model_name=writer
+    )
+    first_run = Counter(fake_agents.counts)
+    assert paper_writer.write_single_paper(
+        str(run_dir),
+        str(template_dir),
+        reflection_model_name=writer,
+        reviewer_model_name=writer,
+        resume=True,
+    )
+
+    assert fake_agents.counts == first_run

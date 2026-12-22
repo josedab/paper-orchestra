@@ -784,7 +784,7 @@ def test_plotting_shim_keeps_the_old_positional_order(monkeypatch):
         "plotting_model_name": "plotter",
         "image_model_name": "imager",
         "plotting_max_critic_rounds": 1,
-        "reviewer_model_name": "gemini-3-flash-preview",
+        "reviewer_model_name": None,
     }
 
 
@@ -833,7 +833,7 @@ def test_plotting_shim_batch_functions_keep_the_old_positional_order(monkeypatch
         "plotting_model_name": "plotter",
         "image_model_name": "imager",
         "plotting_max_critic_rounds": 1,
-        "reviewer_model_name": "gemini-3-flash-preview",
+        "reviewer_model_name": None,
     }
     assert forwarded["process_paper_task"] == {
         "paper": {"paper_id": "p"},
