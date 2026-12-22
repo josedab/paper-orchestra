@@ -223,6 +223,7 @@ def perform_sxs_lit_review_batch(
     print(f"Found {len(common_ids)} overlapping papers to evaluate.", flush=True)
 
     max_workers = 3
+    failed_evals = 0
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = []
         for pid, p1, p2 in common_ids:
@@ -241,10 +242,12 @@ def perform_sxs_lit_review_batch(
 
         for future in as_completed(futures):
             try:
-                future.result()
+                _, rated = future.result()
             except llm.ConfigError:
                 executor.shutdown(wait=False, cancel_futures=True)
                 raise
+            if not rated:
+                failed_evals += 1
 
     wins_5pt = 0
     leaning_wins_5pt = 0
@@ -291,6 +294,7 @@ def perform_sxs_lit_review_batch(
         "exp1_name": exp1_name,
         "exp2_name": exp2_name,
         "total_valid_evals": valid_evals,
+        "failed_evals": failed_evals,
         "five_point": {
             "wins": wins_5pt,
             "leaning_wins": leaning_wins_5pt,
@@ -321,6 +325,7 @@ def perform_sxs_lit_review_batch(
     print("ENHANCED SxS LITERATURE REVIEW QUALITY EVALUATION SUMMARY", flush=True)
     print("=" * 50, flush=True)
     print(f"Total Evaluated: {valid_evals}", flush=True)
+    print(f"Failed Pairs (not counted): {failed_evals}", flush=True)
     print(f"--- 5-Point Scale ---", flush=True)
     print(
         f"[{exp1_name}] Wins: {wins_5pt} ({stats['five_point']['win_rate']:.1%})",

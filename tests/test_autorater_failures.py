@@ -712,7 +712,6 @@ def mentions(request, word):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="an SxS summary does not count failed pairs")
 @pytest.mark.parametrize(
     "batch",
     [
