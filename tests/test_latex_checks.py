@@ -831,3 +831,25 @@ def test_a_label_inside_the_heading_keeps_a_renamed_section(name, heading):
     )
 
     assert check(literature_draft(name), renamed, stage="sections") == ()
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "old, new",
+    [("l>{-}rr", "lr>{-}r"), ("lr<{\\%}r", "lrr<{\\%}"), ("l@{:}rr", "lr@{:}r")],
+    ids=["prefix", "suffix", "separator"],
+)
+def test_column_material_that_moves_to_another_column_is_content(name, old, new):
+    problems = check(
+        three_column_table(name, old), three_column_table(name, new), stage="format"
+    )
+
+    assert found(problems) == [("format_content", "float_tokens")] * 2
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_a_repeated_column_keeps_its_material_in_place(name):
+    original = three_column_table(name, "l>{-}r>{-}r")
+    repeated = three_column_table(name, "l*{2}{>{-}r}")
+
+    assert check(original, repeated, stage="format") == ()
