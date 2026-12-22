@@ -1,9 +1,286 @@
+import json
+import random
+from types import SimpleNamespace
+
+import pytest
+
+from methods.agents import content_refinement_agent
+from methods.agents.content_refinement_agent import ContentRefinementAgent
 from methods.prompts.content_refinement_agent import (
     content_refinement_agent_system_prompt,
 )
+from utils import llm
+from utils.llm import _core
+
+pytestmark = pytest.mark.usefixtures("hermetic", "fake_tex")
+WRITER = "gemini:writer-model"
+REVIEWER = "copilot:reviewer-model"
+LOG = "Accuracy on the held-out split is 0.78.\n"
+DRAFT = "\\documentclass{article}\n\\begin{document}\nAccuracy is 0.78.\n\\end{document}\n"
+REVISED = DRAFT.replace("Accuracy is 0.78.", "Held-out accuracy is 0.78.")
+REVIEW = {"Overall": 5, "Soundness": 3}
+UNAVAILABLE = llm.CallFailed(llm.parse_model(REVIEWER), 5, False, "503")
+NO_ISSUES = {"figure_and_tables": {}, "other_issues": []}
 
 
 def test_the_refinement_prompt_does_not_ask_to_hide_limitations():
     assert "Never explicitly state a limitation" not in (
         content_refinement_agent_system_prompt
     )
+
+
+def judge(old_first, new_first):
+    answers = {False: iter(old_first), True: iter(new_first)}
+
+    def reply(new_shown_first):
+        preference = next(answers[new_shown_first])
+        if preference == "tie":
+            winner = "tie"
+        else:
+            winner = "A" if (preference == "new") == new_shown_first else "B"
+        return json.dumps({"reasoning": "Compared both versions.", "winner": winner})
+
+    return reply
+
+
+PREFERS_NEW = judge(["new"] * 3, ["new"] * 3)
+
+
+def refine(
+    tmp_path,
+    monkeypatch,
+    reply,
+    *,
+    reviews=(REVIEW, REVIEW),
+    writer=WRITER,
+    reviewer=REVIEWER,
+):
+    reviews = iter(reviews)
+    seen = SimpleNamespace(revised_by=[], reviewed_by=[], judged=[])
+
+    class Provider:
+        def complete(self, model_id, request):
+            prompt = "\n".join(part for part in request.parts if isinstance(part, str))
+            if request.system == content_refinement_agent_system_prompt:
+                seen.revised_by.append(model_id)
+                return f'```json\n{{"plan": "revise"}}\n```\n```latex\n{REVISED}\n```'
+            if "Analyze the provided page images" in prompt:
+                return json.dumps(NO_ISSUES)
+            seen.judged.append((model_id, request))
+            if isinstance(reply, Exception):
+                raise reply
+            return reply(prompt.index(REVISED) < prompt.index(DRAFT))
+
+    def review(text, model_name):
+        seen.reviewed_by.append(model_name)
+        outcome = next(reviews)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    for provider in ("gemini", "copilot"):
+        monkeypatch.setitem(_core._instances, provider, Provider())
+    monkeypatch.setattr(_core, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        content_refinement_agent, "pdf_to_grid_images", lambda pdf, output_dir: []
+    )
+    monkeypatch.setattr(content_refinement_agent, "load_paper", lambda pdf_path: "")
+    monkeypatch.setattr(content_refinement_agent, "perform_review_agentreview", review)
+    (tmp_path / "log.md").write_text(LOG)
+    (tmp_path / "guidelines.md").write_text("Eight pages.\n")
+    (tmp_path / "citation_map.json").write_text("{}")
+    (tmp_path / "draft.tex").write_text(DRAFT)
+    agent = ContentRefinementAgent(
+        str(tmp_path / "log.md"),
+        str(tmp_path / "citation_map.json"),
+        str(tmp_path / "guidelines.md"),
+        model_name=writer,
+        max_reflections=1,
+        work_dir=str(tmp_path / "work"),
+        reviewer_model_name=reviewer,
+    )
+    agent.run(str(tmp_path / "draft.tex"))
+    return agent, seen
+
+
+
+def test_the_reviewer_model_reviews_and_judges_while_the_writer_revises(
+    tmp_path, monkeypatch
+):
+    agent, seen = refine(tmp_path, monkeypatch, PREFERS_NEW)
+
+    assert seen.revised_by == ["writer-model"]
+    assert seen.reviewed_by == [REVIEWER, REVIEWER]
+    assert {model_id for model_id, _ in seen.judged} == {"reviewer-model"}
+    for _, request in seen.judged:
+        assert all(isinstance(part, str) for part in request.parts)
+        prompt = "\n".join(request.parts)
+        assert LOG in prompt and DRAFT in prompt and REVISED in prompt
+    assert agent.current_tex == REVISED
+    entry = agent.worklogs["v1"]
+    assert entry["outcome"].startswith("ACCEPTED")
+    assert entry["judge"] == {
+        "writer_model": WRITER,
+        "reviewer_model": REVIEWER,
+        "independent": True,
+        "old_first": ["new", "new", "new"],
+        "new_first": ["new", "new", "new"],
+    }
+    details = agent.outcome.details
+    assert (details["writer_model"], details["reviewer_model"]) == (WRITER, REVIEWER)
+    assert details["judge_independent"] is True
+    assert details["judge_verdicts"] == {
+        "v1": {
+            "outcome": entry["outcome"],
+            "old_first": ["new", "new", "new"],
+            "new_first": ["new", "new", "new"],
+        }
+    }
+    saved = json.loads((tmp_path / "work" / "content_refinement_worklog.json").read_text())
+    assert saved["v1"]["judge"] == entry["judge"]
+
+
+@pytest.mark.parametrize(
+    "reviewer", ["gemini:writer-model", "writer-model", "copilot:Writer-Model"]
+)
+def test_a_reviewer_that_is_the_writer_is_recorded_as_not_independent(
+    tmp_path, monkeypatch, capsys, reviewer
+):
+    agent, _ = refine(tmp_path, monkeypatch, PREFERS_NEW, reviewer=reviewer)
+
+    assert agent.outcome.details["judge_independent"] is False
+    assert agent.worklogs["v1"]["judge"]["independent"] is False
+    assert any("not independent" in reason for reason in agent.outcome.degraded)
+    assert "not independent" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "old_first, new_first",
+    [
+        (["old"], ["new"]),
+        (["new"], ["old"]),
+        (["tie", "tie"], ["new", "new"]),
+        (["new", "new", "new"], ["new", "new", "old"]),
+    ],
+    ids=[
+        "only_when_shown_first",
+        "only_when_shown_second",
+        "tied_twice_in_one_order",
+        "old_preferred_once",
+    ],
+)
+def test_a_revision_not_preferred_in_both_orders_is_rejected(
+    tmp_path, monkeypatch, old_first, new_first
+):
+    agent, seen = refine(tmp_path, monkeypatch, judge(old_first, new_first))
+
+    assert agent.current_tex == DRAFT
+    assert agent.worklogs["v1"]["outcome"] == "REJECTED_NOT_PREFERRED"
+    assert seen.reviewed_by == [REVIEWER]
+    assert agent.outcome.details["revisions_accepted"] == 0
+
+
+def test_one_tie_per_order_still_accepts_a_preferred_revision(tmp_path, monkeypatch):
+    agent, _ = refine(
+        tmp_path,
+        monkeypatch,
+        judge(["new", "tie", "new"], ["tie", "new", "new"]),
+    )
+
+    assert agent.current_tex == REVISED
+    assert agent.worklogs["v1"]["judge"]["old_first"] == ["new", "tie", "new"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [UNAVAILABLE, lambda new_shown_first: "Paper B reads better."],
+    ids=["call_failed", "unparseable"],
+)
+def test_a_failed_judgment_rejects_the_revision(tmp_path, monkeypatch, reply):
+    agent, seen = refine(tmp_path, monkeypatch, reply)
+
+    assert agent.current_tex == DRAFT
+    entry = agent.worklogs["v1"]
+    assert entry["outcome"] == "REJECTED_JUDGE_FAILED"
+    assert entry["judge"]["error"]
+    assert seen.reviewed_by == [REVIEWER]
+    assert agent.outcome.details["reviews_failed"] == 1
+    assert agent.outcome.details["judge_verdicts"]["v1"]["outcome"] == (
+        "REJECTED_JUDGE_FAILED"
+    )
+
+
+def test_a_failed_review_of_a_preferred_revision_rejects_it(tmp_path, monkeypatch):
+    agent, _ = refine(tmp_path, monkeypatch, PREFERS_NEW, reviews=[REVIEW, UNAVAILABLE])
+
+    assert agent.current_tex == DRAFT
+    assert agent.worklogs["v1"]["outcome"] == "REJECTED_REVIEW_FAILED"
+    assert agent.outcome.details["revisions_accepted"] == 0
+
+
+def test_a_failed_baseline_review_lets_no_revision_through(tmp_path, monkeypatch):
+    agent, seen = refine(tmp_path, monkeypatch, PREFERS_NEW, reviews=[UNAVAILABLE])
+
+    assert agent.current_tex == DRAFT
+    assert agent.worklogs == {}
+    assert seen.revised_by == [] and seen.judged == []
+
+
+def test_a_config_error_from_the_judge_reaches_the_caller(tmp_path, monkeypatch):
+    with pytest.raises(llm.ConfigError, match="COPILOT_GITHUB_TOKEN"):
+        refine(
+            tmp_path, monkeypatch, llm.ConfigError("Missing COPILOT_GITHUB_TOKEN.")
+        )
+
+
+def test_run_accepts_only_through_judge_revision(tmp_path, monkeypatch):
+    decided = []
+
+    def judge_revision(old_tex, new_tex, compare):
+        decided.append((old_tex, new_tex))
+        return "REJECTED_NOT_PREFERRED", {"old_first": ["old"], "new_first": ["old"]}
+
+    monkeypatch.setattr(content_refinement_agent, "judge_revision", judge_revision)
+
+    agent, _ = refine(tmp_path, monkeypatch, PREFERS_NEW)
+
+    assert decided == [(DRAFT, REVISED)]
+    assert agent.current_tex == DRAFT
+
+
+@pytest.mark.parametrize("sigma", [0.5, 1.0, 1.5])
+def test_reviewer_noise_rarely_accepts_a_revision_that_changed_nothing(sigma):
+    """Drive judge_revision, the function ContentRefinementAgent.run decides with.
+
+    Noise model: each judge call reads both versions. It perceives each version's
+    quality as its true Overall score plus independent Gaussian noise with
+    standard deviation sigma, rounds each to a whole Overall level from 1 to 10,
+    and names the version with the higher level, or a tie when the levels match.
+    Calls are independent of each other and of the presentation order. The old
+    version's true score is 5.5, the rounding boundary, where noise most often
+    separates two equal versions.
+    """
+    rng = random.Random(7)
+
+    def acceptance(gap, trials=10_000):
+        quality = {"old": 5.5, "new": 5.5 + gap}
+
+        def level(version):
+            return min(10, max(1, round(quality[version] + rng.gauss(0, sigma))))
+
+        def compare(first, second):
+            a, b = level(first), level(second)
+            return "A" if a > b else "B" if a < b else "tie"
+
+        accepted = sum(
+            content_refinement_agent.judge_revision("old", "new", compare)[0]
+            .startswith("ACCEPTED")
+            for _ in range(trials)
+        )
+        return accepted / trials
+
+    unchanged, worse, better = acceptance(0), acceptance(-0.5), acceptance(2)
+
+    assert unchanged < 0.05
+    assert worse < unchanged
+    assert better > 0.3
