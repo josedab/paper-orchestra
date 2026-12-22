@@ -5,15 +5,50 @@ _TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|,(?=\s*[\]}])', re.DOTALL)
 _ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|[A-Za-z]+|.)", re.DOTALL)
 _UNICODE = re.compile(r"u[0-9a-fA-F]{4}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_NEWLINE_MACROS = frozenset("""
-    nabla nat natexlab natural ncong nearrow neg neq new newblock newcommand
+_MATH = re.compile(
+    r"(?<!\\)\$\$.+?(?<!\\)\$\$|(?<!\\)\$.+?(?<!\\)\$"
+    r"|(?<!\\)\\\(.+?(?<!\\)\\\)|(?<!\\)\\\[.+?(?<!\\)\\\]",
+    re.DOTALL,
+)
+_EATEN = re.compile(r"([\t\n\r])([A-Za-z]*)")
+_ESCAPE_LETTER = {"\t": "t", "\n": "n", "\r": "r"}
+_TEXT_COMMANDS = frozenset("""
+    newterm nocite ref text textbf textcolor textit textmd textnormal textrm textsc
+    textsf textsl textsubscript textsuperscript texttt textup todo
+    """.split())
+_MACROS = frozenset("""
+    nabla nat natexlab natural ncong ne nearrow neg neq new newblock newcommand
     newenvironment newlength newline newpage newterm newtheorem nexists ngeq
-    ngeqslant ngtr nicefrac nleftarrow nleftrightarrow nleq nleqslant nless nmid
-    nobreak nocite noindent nolimits nolinebreak nonumber nopagebreak norm
-    normalfont normalsize normlone normlp normltwo normlzero normmax not notag
-    notin nouppercase nparallel nprec npreceq nrightarrow nsim nsubseteq nsucc
-    nsucceq nsupseteq ntriangleleft ntriangleright nu null numberwithin nvdash
-    nwarrow nLeftarrow nLeftrightarrow nRightarrow nVdash nvDash nVDash
+    ngeqq ngeqslant ngtr ni nicefrac nleftarrow nleftrightarrow nleq nleqq
+    nleqslant nless nmid nobreak nocite noexpand noindent nolimits nolinebreak
+    nonscript nonumber nopagebreak norm normalfont normalsize normlone normlp
+    normltwo normlzero normmax not notag notin nouppercase nparallel nprec
+    npreceq nrightarrow nshortmid nshortparallel nsim nsubseteq nsubseteqq nsucc
+    nsucceq nsupseteq nsupseteqq ntriangleleft ntrianglelefteq ntriangleright
+    ntrianglerighteq nu null numberwithin nvdash nwarrow nLeftarrow
+    nLeftrightarrow nRightarrow nVdash nvDash nVDash
+    ra raggedleft raggedright raise raisebox rangechapref rangle rb rbrace
+    rbrack rc rceil rd re rect red ref refname reg relax renewcommand reserved
+    reset restriction reta rf rfloor rfoot rg rgroup rh rhd rhead rho ri right
+    rightarrow rightarrowtail rightharpoondown rightharpoonup rightleftarrows
+    rightleftharpoons rightrightarrows rightsquigarrow rightthreetimes
+    risingdotseq rj rk rl rlap rm rmA rmB rmC rmD rmE
+    rmF rmG rmH rmI rmJ rmK rmL rmM rmN rmO rmP rmQ rmR rmS rmT rmU rmV rmW rmX
+    rmY rmZ rmfamily rmoustache rn ro rp rq rr rs rt ru rule rv rva rvb rvc rvd
+    rve rvepsilon rvf rvg rvh rvj rvk rvl rvm rvn rvo rvp rvq rvr rvs rvt
+    rtimes rvtheta rvu rvv rvw rvx rvy rvz rVert rvert rw rx ry rz
+    tA tB tC tD tE tF tG tH tI tJ tK tL tM tN tO tP tQ tR tS tT tU tV tW tX tY tZ
+    tableofcontents tag tan tanh tau tbinom temp tens test text textasciitilde
+    textbackslash textbf textcolor textdegree textemdash textendash
+    textfraction textheight
+    textit textmd textnormal textrm textsc textsf textsl textstyle textsubscript
+    textsuperscript texttt textup textwidth tfrac thanks thefootnote
+    thelinenumber therefore theta thetitle thickapprox thicksim thickspace
+    thinspace
+    thispagestyle tilde times tiny title to today todo top topfraction
+    toptitlebar tr train triangle triangledown triangleleft trianglelefteq
+    triangleq triangleright trianglerighteq tt ttfamily twoalgref twofigref
+    twoheadleftarrow twoheadrightarrow twopartref twosecrefs
     """.split())
 
 
@@ -21,28 +56,6 @@ def _never_text(escape: str) -> bool:
     if escape in ('"', "\\", "/") or _UNICODE.fullmatch(escape):
         return False
     return escape[0] not in "nrt"
-
-
-_TAB_MACROS = frozenset("""
-    tA tB tC tD tE tF tG tH tI tJ tK tL tM tN tO tP tQ tR tS tT tU tV tW tX tY tZ
-    tableofcontents tag tan tanh tau tbinom temp tens test text textasciitilde
-    textbackslash textbf textcolor textemdash textendash textfraction textheight
-    textit textmd textnormal textrm textsc textsf textsl textstyle textsubscript
-    textsuperscript texttt textup textwidth tfrac thanks thefootnote thelinenumber
-    therefore theta thetitle thickapprox thicksim thinspace thispagestyle tilde
-    times tiny title to today todo top topfraction toptitlebar tr train triangle
-    triangledown triangleleft trianglelefteq triangleq triangleright
-    trianglerighteq tt ttfamily twoalgref twofigref twoheadleftarrow
-    twoheadrightarrow twopartref twosecrefs
-    """.split())
-
-
-def _macro_after_one_backslash(escape: str) -> bool:
-    if len(escape) == 1:
-        return False
-    if escape[0] == "r":
-        return True
-    return escape in (_NEWLINE_MACROS if escape[0] == "n" else _TAB_MACROS)
 
 
 def _keep_latex(text: str) -> str:
@@ -53,7 +66,8 @@ def _keep_latex(text: str) -> str:
 
     def escape(match: re.Match) -> str:
         name = match.group(1)
-        if _never_text(name) or (one_backslash and _macro_after_one_backslash(name)):
+        braced = match.string[match.end() : match.end() + 1] == "{"
+        if _never_text(name) or (one_backslash and braced and name in _TEXT_COMMANDS):
             return "\\" + match.group(0)
         return match.group(0)
 
@@ -63,6 +77,48 @@ def _keep_latex(text: str) -> str:
         return _ESCAPE.sub(escape, match.group(0))
 
     return _TOKEN.sub(token, text)
+
+
+class _Ambiguous(ValueError):
+    pass
+
+
+def _eaten(match: re.Match) -> str | None:
+    control, rest = match.groups()
+    name = _ESCAPE_LETTER[control] + rest
+    return name if rest and name in _MACROS else None
+
+
+def _restore_macro(match: re.Match) -> str:
+    name = _eaten(match)
+    if name is None:
+        return match.group(0)
+    if len(name) == 2:
+        raise _Ambiguous(f"{match.group(0)!r} in math could be \\{name}")
+    return "\\" + name
+
+
+def _restore_span(span: re.Match) -> str:
+    text = span.group(0)
+    if text[0] == "$" and text[1] != "$":
+        price = span.string[span.end() : span.end() + 1].isdigit()
+        if price or any(_eaten(match) is None for match in _EATEN.finditer(text)):
+            return text
+    return _EATEN.sub(_restore_macro, text)
+
+
+def _restore_math(text: str) -> str:
+    return _MATH.sub(_restore_span, text)
+
+
+def _map_strings(value, change):
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, dict):
+        return {change(key): _map_strings(item, change) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_map_strings(item, change) for item in value]
+    return value
 
 
 def _holds_control(value) -> bool:
@@ -86,6 +142,9 @@ def _not_json(constant: str):
 def _decode(text: str):
     try:
         value = json.loads(_keep_latex(text), strict=False, parse_constant=_not_json)
+        value = _map_strings(value, _restore_math)
+    except _Ambiguous:
+        return _REJECTED
     except ValueError:
         return _INVALID
     return _REJECTED if _holds_control(value) else value
@@ -126,25 +185,44 @@ def _bracketed(text: str):
         index = end + 1
 
 
-def _json_reply(response: str):
+class _Rejected(ValueError):
+    pass
+
+
+def _json_values(response: str):
     if not response or not isinstance(response, str):
-        raise ValueError("The reply holds no JSON.")
+        return
     fenced = re.findall(r"```json(.*?)```", response, re.DOTALL)
     for candidate in [response, *fenced, *_bracketed(response)]:
         value = _decode(candidate.strip())
         if value is _REJECTED:
-            raise ValueError("The reply's JSON holds a control character.")
+            raise _Rejected(
+                "The reply's JSON holds a control character or an ambiguous escape."
+            )
         if value is not _INVALID:
+            yield value
+
+
+def _json_reply(response: str, want_object: bool):
+    for value in _json_values(response):
+        if not want_object or isinstance(value, dict):
             return value
-    raise ValueError("The reply holds no JSON.")
+    raise ValueError(
+        "The reply holds no JSON object." if want_object else "The reply holds no JSON."
+    )
 
 
 def parse_json(response: str):
+    first_array = None
     try:
-        value = _json_reply(response)
-    except ValueError:
+        for value in _json_values(response):
+            if isinstance(value, dict):
+                return value
+            if first_array is None and isinstance(value, list):
+                first_array = value
+    except _Rejected:
         return None
-    return value if isinstance(value, (dict, list)) else None
+    return first_array
 
 
 def _fence(line: str) -> tuple[int, str] | None:
