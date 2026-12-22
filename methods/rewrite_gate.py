@@ -74,9 +74,6 @@ def gate_rewrite(
     stem: str,
     repair: Callable[[str], str | None],
 ) -> Checked | Rejected:
-    """Pass `candidate` only when check_rewrite finds nothing and it compiles
-    cleanly as `stem` in `cwd`. A failing candidate gets exactly one repair turn:
-    repair(note) returns the full corrected document, which faces the same gates."""
     directory = Path(cwd)
     files = frozenset(
         PurePosixPath(path.relative_to(directory).as_posix())
@@ -114,8 +111,6 @@ def gate_rewrite(
 
 @contextmanager
 def writer_workspace(directory, references: str | None = None) -> Iterator[Path]:
-    """A disposable copy of `directory` for a writer stage to compile in, so no
-    build file lands in a directory the stage journal digests."""
     with tempfile.TemporaryDirectory(prefix="paper-orchestra-") as scratch:
         workspace = Path(scratch) / "paper"
         shutil.copytree(directory, workspace)

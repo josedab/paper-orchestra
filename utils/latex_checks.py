@@ -15,9 +15,10 @@
 import posixpath
 import re
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Literal, NamedTuple
 
 Gate = Literal[
     "compile",
@@ -90,9 +91,13 @@ _BIBTEX_SUMMARY = re.compile(
 
 
 def pdflatex_problems(log: str, *, final: bool) -> tuple[Problem, ...]:
-    """Blocking problems in one pdflatex pass. Undefined citations and
-    references only block on the final pass, after bibtex and a rerun."""
     lines = [line.rstrip() for line in _PACKAGE_CONTINUATION.sub(" ", log).splitlines()]
+    return _distinct(
+        _every_pass_problems(lines) + (_final_pass_problems(lines) if final else [])
+    )
+
+
+def _every_pass_problems(lines: list[str]) -> list[Problem]:
     problems = []
     for index, line in enumerate(lines):
         if any(pattern.search(line) for pattern in _MISSING_FILE):
@@ -108,9 +113,13 @@ def pdflatex_problems(log: str, *, final: bool) -> tuple[Problem, ...]:
             )
             message = line if source is None else f"{line} ({source.strip()})"
             problems.append(Problem("compile", "latex_error", message))
-        elif not final:
-            continue
-        elif _UNDEFINED_CITATION.search(line):
+    return problems
+
+
+def _final_pass_problems(lines: list[str]) -> list[Problem]:
+    problems = []
+    for line in lines:
+        if _UNDEFINED_CITATION.search(line):
             problems.append(Problem("compile", "undefined_citation", line))
         elif _UNDEFINED_REFERENCE.search(line):
             problems.append(Problem("compile", "undefined_reference", line))
@@ -121,20 +130,17 @@ def pdflatex_problems(log: str, *, final: bool) -> tuple[Problem, ...]:
         ):
             problems.append(Problem("compile", "missing_file", line))
     kinds = {problem.kind for problem in problems}
-    if final:
-        for summary, kind in (
-            (_UNDEFINED_CITATIONS_SUMMARY, "undefined_citation"),
-            (_UNDEFINED_REFERENCES_SUMMARY, "undefined_reference"),
-        ):
-            line = next((line for line in lines if summary.search(line)), None)
-            if line is not None and kind not in kinds:
-                problems.append(Problem("compile", kind, line))
-    return _distinct(problems)
+    for summary, kind in (
+        (_UNDEFINED_CITATIONS_SUMMARY, "undefined_citation"),
+        (_UNDEFINED_REFERENCES_SUMMARY, "undefined_reference"),
+    ):
+        line = next((line for line in lines if summary.search(line)), None)
+        if line is not None and kind not in kinds:
+            problems.append(Problem("compile", kind, line))
+    return problems
 
 
 def bibtex_problems(blg: str) -> tuple[Problem, ...]:
-    """Blocking problems in a bibtex log, whatever its exit status. A missing
-    database entry is only a bibtex warning, but it prints [?] in the paper."""
     problems = []
     for line in (line.rstrip() for line in blg.splitlines()):
         if _MISSING_ENTRY.search(line):
@@ -173,10 +179,7 @@ _AUTHOR_PLACEHOLDERS = {
     r"Ambitious AI Researcher\\ AI Research Institute\\ 123 AI Avenue, ML City\\ \texttt{researcher@institute.ai}",
 }
 _LITERATURE_SECTIONS = {"introduction", "related work", "related works"}
-# Packages a writer may add to typeset its tables, math, algorithms and
-# subfigures. The ICLR template does not load booktabs, yet the section prompt
-# asks for \toprule. Packages that change margins, fonts or spacing stay locked.
-_CONTENT_PACKAGES = set(
+_UNLOCKED_PACKAGES = set(
     "booktabs multirow makecell tabularx threeparttable siunitx array amsmath "
     "amssymb amsthm amsfonts mathtools bm nicefrac algorithm algorithmic "
     "algpseudocode algorithm2e subcaption xcolor graphicx url".split()
@@ -213,7 +216,6 @@ def check_rewrite(
     citation_keys: frozenset[str],
     files: frozenset[PurePosixPath],
 ) -> tuple[Problem, ...]:
-    """Every independent reason to reject a stage's rewrite of `original`."""
     after = _Document(candidate)
     problems = [
         *after.structure,
@@ -231,7 +233,7 @@ def check_rewrite(
 class _Document:
     def __init__(self, text: str):
         self.text = text
-        self.live = _mask(text)
+        self.live = _blank_comments_and_verbatim(text)
         begin = re.search(r"\\begin\s*\{document\}", self.live)
         self.begin = begin.start() if begin else len(self.live)
         self.body_start = begin.end() if begin else len(self.live)
@@ -239,7 +241,7 @@ class _Document:
         self.end = end.start() if end else len(self.live)
         self.live = self.live[: self.end]
         self.structure = _structure_problems(self, begin is not None, end is not None)
-        self.sections, self.abstract, self.tail = _regions(self)
+        self.sections, self.abstract, self.tail = _top_level_regions(self)
 
     def line(self, position: int) -> int:
         return self.text.count("\n", 0, position) + 1
@@ -272,9 +274,7 @@ def _blank(characters: list, start: int, end: int) -> None:
             characters[index] = " "
 
 
-def _mask(text: str) -> str:
-    """Blank comments and verbatim payloads so every later scan sees live TeX
-    at the original offsets."""
+def _blank_comments_and_verbatim(text: str) -> str:
     characters = list(text)
     index, length = 0, len(text)
     while index < length:
@@ -310,8 +310,17 @@ def _mask(text: str) -> str:
     return "".join(characters)
 
 
-def _group(text: str, index: int) -> tuple[int, int, int] | None:
-    """The balanced {...} at index, after whitespace: (inner start, inner end, after)."""
+class _Bounds(NamedTuple):
+    inner_start: int
+    inner_end: int
+    after: int
+
+
+def _inner(text: str, bounds: _Bounds) -> str:
+    return text[bounds.inner_start : bounds.inner_end]
+
+
+def _braced_group(text: str, index: int) -> _Bounds | None:
     while index < len(text) and text[index] in " \t\n":
         index += 1
     if index >= len(text) or text[index] != "{":
@@ -327,13 +336,12 @@ def _group(text: str, index: int) -> tuple[int, int, int] | None:
         elif character == "}":
             depth -= 1
             if depth == 0:
-                return index + 1, position, position + 1
+                return _Bounds(index + 1, position, position + 1)
         position += 1
     return None
 
 
-def _option(text: str, index: int) -> tuple[int, int, int] | None:
-    """The [...] at index, after whitespace, closed at brace depth 0."""
+def _bracketed_option(text: str, index: int) -> _Bounds | None:
     while index < len(text) and text[index] in " \t\n":
         index += 1
     if index >= len(text) or text[index] != "[":
@@ -349,14 +357,13 @@ def _option(text: str, index: int) -> tuple[int, int, int] | None:
         elif character == "}":
             depth -= 1
         elif character == "]" and depth == 0:
-            return index + 1, position, position + 1
+            return _Bounds(index + 1, position, position + 1)
         position += 1
     return None
 
 
-def _argument(text: str, index: int) -> tuple[int, int, int] | None:
-    """A mandatory argument: a {group}, a control sequence or one character."""
-    group = _group(text, index)
+def _mandatory_argument(text: str, index: int) -> _Bounds | None:
+    group = _braced_group(text, index)
     if group is not None:
         return group
     while index < len(text) and text[index] in " \t\n":
@@ -365,15 +372,15 @@ def _argument(text: str, index: int) -> tuple[int, int, int] | None:
         return None
     word = _CONTROL_WORD.match(text, index)
     end = word.end() if word else index + (2 if text[index] == "\\" else 1)
-    return index, end, end
+    return _Bounds(index, end, end)
 
 
 def _skip_options(text: str, index: int, most: int) -> int:
     for _ in range(most):
-        option = _option(text, index)
+        option = _bracketed_option(text, index)
         if option is None:
             break
-        index = option[2]
+        index = option.after
     return index
 
 
@@ -460,8 +467,9 @@ def _structure_problems(
     return problems
 
 
-def _regions(document: "_Document"):
-    """Document-level sections, the abstract interior and the tail start."""
+def _top_level_regions(
+    document: "_Document",
+) -> tuple[list["_Section"], "_Span | None", int]:
     live, sections, abstract, tails = document.live, [], None, []
     braces, depth, index = [], 0, document.body_start
     abstract_start = None
@@ -500,12 +508,12 @@ def _regions(document: "_Document"):
                 header = _skip_options(
                     live, after + (live[after : after + 1] == "*"), 1
                 )
-                title = _group(live, header)
+                title = _braced_group(live, header)
                 if title is not None:
                     sections.append(
-                        (index, title[2], " ".join(live[title[0] : title[1]].split()))
+                        (index, title.after, " ".join(_inner(live, title).split()))
                     )
-                    index = title[2]
+                    index = title.after
                     continue
             index = after
             continue
@@ -528,16 +536,15 @@ def _regions(document: "_Document"):
 
 
 def _citations(live: str):
-    """(command, key) for every key of every cite-family command."""
     for word in _CONTROL_WORD.finditer(live):
         name = word.group(1)
         if not _CITE_COMMAND.fullmatch(name) or name.lower() in _NOT_CITE_COMMANDS:
             continue
         index = word.end() + (live[word.end() : word.end() + 1] == "*")
-        keys = _group(live, _skip_options(live, index, 2))
+        keys = _braced_group(live, _skip_options(live, index, 2))
         if keys is None:
             continue
-        for key in live[keys[0] : keys[1]].split(","):
+        for key in _inner(live, keys).split(","):
             if key.strip():
                 yield name, key.strip()
 
@@ -557,32 +564,37 @@ def _citation_problems(document: _Document, citation_keys: frozenset[str]):
     ]
 
 
-def _declarations(live: str, command: str):
-    """(position, argument) for each live \\command{...} in document order."""
+def _command_arguments(live: str, command: str):
     for word in _CONTROL_WORD.finditer(live):
         if word.group(1) == command:
-            argument = _group(live, word.end())
+            argument = _braced_group(live, word.end())
             if argument is not None:
-                yield word.start(), live[argument[0] : argument[1]]
+                yield word.start(), _inner(live, argument)
 
 
-def _graphics(live: str):
-    """(position, target, prefixes, extensions) for every \\includegraphics."""
-    paths = list(_declarations(live, "graphicspath"))
-    extensions = list(_declarations(live, "DeclareGraphicsExtensions"))
+class _Graphic(NamedTuple):
+    position: int
+    target: str
+    prefixes: list[str]
+    extensions: list[str]
+
+
+def _includegraphics(live: str) -> Iterator[_Graphic]:
+    paths = list(_command_arguments(live, "graphicspath"))
+    extensions = list(_command_arguments(live, "DeclareGraphicsExtensions"))
     for word in _CONTROL_WORD.finditer(live):
         if word.group(1) != "includegraphics":
             continue
         index = word.end() + (live[word.end() : word.end() + 1] == "*")
-        target = _group(live, _skip_options(live, index, 1))
+        target = _braced_group(live, _skip_options(live, index, 1))
         if target is None:
             continue
         declared = [argument for at, argument in paths if at < word.start()]
         prefixes = re.findall(r"\{([^{}]*)\}", declared[-1]) if declared else []
         chosen = [argument for at, argument in extensions if at < word.start()]
-        yield (
+        yield _Graphic(
             word.start(),
-            live[target[0] : target[1]].strip().strip('"'),
+            _inner(live, target).strip().strip('"'),
             prefixes,
             (
                 [ext.strip() for ext in chosen[-1].split(",") if ext.strip()]
@@ -592,8 +604,7 @@ def _graphics(live: str):
         )
 
 
-def _resolve(target, prefixes, extensions, files) -> tuple[str | None, str]:
-    """The existing relative path graphicx would load, or why there is none."""
+def _find_graphic(target, prefixes, extensions, files) -> tuple[str | None, str]:
     if "\\" in target or "#" in target:
         return None, "its file name is built from a macro"
     if target.startswith("/"):
@@ -612,8 +623,8 @@ def _resolve(target, prefixes, extensions, files) -> tuple[str | None, str]:
 
 def _figure_problems(document: _Document, files: frozenset[PurePosixPath]):
     problems = []
-    for position, target, prefixes, extensions in _graphics(document.live):
-        found, why = _resolve(target, prefixes, extensions, files)
+    for position, target, prefixes, extensions in _includegraphics(document.live):
+        found, why = _find_graphic(target, prefixes, extensions, files)
         if found is None:
             problems.append(
                 Problem(
@@ -637,32 +648,39 @@ def _is_empty(document: _Document, start: int, end: int) -> bool:
     return " ".join(body.split()) in _PLACEHOLDERS | {""}
 
 
-def _metadata(document: _Document, command: str) -> tuple[int, int, int, int] | None:
-    """(command start, value start, value end, command end) of a top-level
-    \\title or \\author in the preamble."""
+class _PreambleCommand(NamedTuple):
+    start: int
+    value_start: int
+    value_end: int
+    end: int
+
+
+def _preamble_command(document: _Document, command: str) -> _PreambleCommand | None:
     preamble, depth = document.live[: document.begin], 0
     for word in _CONTROL_WORD.finditer(preamble):
         depth = preamble.count("{", 0, word.start()) - preamble.count(
             "}", 0, word.start()
         )
         if word.group(1) == command and depth == 0:
-            value = _group(preamble, _skip_options(preamble, word.end(), 1))
+            value = _braced_group(preamble, _skip_options(preamble, word.end(), 1))
             if value is not None:
-                return word.start(), value[0], value[1], value[2]
+                return _PreambleCommand(
+                    word.start(), value.inner_start, value.inner_end, value.after
+                )
     return None
 
 
-def _preamble(document: _Document, free: dict[str, str]) -> str:
-    """The preamble with the value of each command in `free` replaced by a
-    placeholder, or the whole command dropped when free[command] == "drop"."""
+def _comparable_preamble(
+    document: _Document, free: dict[str, Literal["drop", "value"]]
+) -> str:
     spans = []
     for command, how in free.items():
-        found = _metadata(document, command)
+        found = _preamble_command(document, command)
         if found is not None:
             spans.append(
-                (found[0], found[3], "")
+                (found.start, found.end, "")
                 if how == "drop"
-                else (found[1], found[2], f"<{command}>")
+                else (found.value_start, found.value_end, f"<{command}>")
             )
     text, cursor, parts = document.live[: document.begin], 0, []
     for start, end, replacement in sorted(spans):
@@ -672,7 +690,8 @@ def _preamble(document: _Document, free: dict[str, str]) -> str:
     preamble = _USEPACKAGE.sub(
         lambda match: (
             ""
-            if {name.strip() for name in match.group(1).split(",")} <= _CONTENT_PACKAGES
+            if {name.strip() for name in match.group(1).split(",")}
+            <= _UNLOCKED_PACKAGES
             else match.group(0)
         ),
         "".join(parts),
@@ -682,7 +701,7 @@ def _preamble(document: _Document, free: dict[str, str]) -> str:
 
 def _locked_preamble(before: _Document, after: _Document, free=None) -> list[Problem]:
     free = free or {}
-    if _preamble(before, free) == _preamble(after, free):
+    if _comparable_preamble(before, free) == _comparable_preamble(after, free):
         return []
     return [
         Problem(
@@ -765,10 +784,13 @@ def _sections_problems(before: _Document, after: _Document) -> list[Problem]:
         ("title", _TITLE_PLACEHOLDERS),
         ("author", _AUTHOR_PLACEHOLDERS),
     ):
-        found = _metadata(before, command)
+        found = _preamble_command(before, command)
         if found is None:
             free[command] = "drop"
-        elif " ".join(before.live[found[1] : found[2]].split()) in placeholders:
+        elif (
+            " ".join(before.live[found.value_start : found.value_end].split())
+            in placeholders
+        ):
             free[command] = "value"
     problems = _locked_preamble(before, after, free)
     if before.abstract is not None and not _is_empty(
@@ -925,27 +947,30 @@ def _skip(text: str, index: int, operands: str) -> int:
         elif operand == "o":
             index = _skip_options(text, index, 1)
         else:
-            argument = _argument(text, index)
-            index = index if argument is None else argument[2]
+            argument = _mandatory_argument(text, index)
+            index = index if argument is None else argument.after
     return index
 
 
-def _environment_end(text: str, name: str, index: int) -> tuple[int, int]:
-    """(start, end) of the \\end{name} that closes the environment opened before index."""
+def _matching_end(text: str, name: str, index: int) -> _Span:
     pattern = re.compile(r"\\(begin|end)\s*\{" + re.escape(name) + r"\}")
     depth = 1
     for match in pattern.finditer(text, index):
         depth += 1 if match.group(1) == "begin" else -1
         if depth == 0:
-            return match.start(), match.end()
-    return len(text), len(text)
+            return _Span(match.start(), match.end())
+    return _Span(len(text), len(text))
 
 
-def _content(text: str, files, detach: bool):
-    """Ordered content tokens of `text` and, when detach is set, the multiset of
-    outermost floats, each as (kind, tokens)."""
+_Token = tuple[str, str]
+_Float = tuple[str, tuple[_Token, ...]]
+
+
+def _content_tokens(
+    text: str, files: frozenset[PurePosixPath], detach_floats: bool
+) -> tuple[list[_Token], Counter[_Float]]:
     tokens, floats, rows, index = [], Counter(), [], 0
-    graphics = {position: found for position, *found in _graphics(text)}
+    graphics = {graphic.position: graphic for graphic in _includegraphics(text)}
     while index < len(text):
         character = text[index]
         if character.isspace() or character in "~{}":
@@ -973,10 +998,11 @@ def _content(text: str, files, detach: bool):
                 tokens.append(("cmd", name))
                 continue
             label, index = environment.group(1), environment.end()
-            if name == "begin" and detach and label in _FLOATS:
+            if name == "begin" and detach_floats and label in _FLOATS:
                 start = _skip_options(text, index, 1)
-                end, index = _environment_end(text, label, start)
-                inner, _ = _content(text[start:end], files, detach=False)
+                closing = _matching_end(text, label, start)
+                end, index = closing.start, closing.end
+                inner, _ = _content_tokens(text[start:end], files, detach_floats=False)
                 floats[(label.rstrip("*"), tuple(inner))] += 1
             elif label in _WRAPPER_ENVIRONMENTS or label in _FLOATS:
                 continue
@@ -1006,58 +1032,65 @@ def _content(text: str, files, detach: bool):
             dimension = _DIMENSION.match(text, index)
             index = dimension.end() if dimension else index
         elif name in ("setlength", "addtolength", "renewcommand"):
-            first = _argument(text, index)
-            length = first and text[first[0] : first[1]].strip().lstrip("\\")
+            first = _mandatory_argument(text, index)
+            length = first and _inner(text, first).strip().lstrip("\\")
             if first and (
                 length in _LAYOUT_LENGTHS
                 if name != "renewcommand"
                 else length == "arraystretch"
             ):
-                index = _skip(text, first[2], "m")
+                index = _skip(text, first.after, "m")
             else:
                 tokens.append(("cmd", name))
         elif name == "includegraphics":
             index += text[index : index + 1] == "*"
-            options = _option(text, index)
+            options = _bracketed_option(text, index)
             if options is not None:
-                for option in text[options[0] : options[1]].split(","):
+                for option in _inner(text, options).split(","):
                     if option.split("=")[0].strip() not in _SIZING_KEYS | {""}:
                         tokens.append(("option", " ".join(option.split())))
-                index = options[2]
-            target = _group(text, index)
+                index = options.after
+            target = _braced_group(text, index)
             if target is not None:
-                found = graphics.get(word.start())
-                path = found and _resolve(found[0], found[1], found[2], files)[0]
-                tokens.append(("file", path or text[target[0] : target[1]].strip()))
-                index = target[2]
+                graphic = graphics.get(word.start())
+                path = (
+                    graphic
+                    and _find_graphic(
+                        graphic.target, graphic.prefixes, graphic.extensions, files
+                    )[0]
+                )
+                tokens.append(("file", path or _inner(text, target).strip()))
+                index = target.after
         elif _CITE_COMMAND.fullmatch(name) and name.lower() not in _NOT_CITE_COMMANDS:
             tokens.append(("cmd", name))
             if text[index : index + 1] == "*":
                 tokens.append(("sym", "*"))
                 index += 1
             for _ in range(2):
-                option = _option(text, index)
+                option = _bracketed_option(text, index)
                 if option is None:
                     break
-                tokens += _content(text[option[0] : option[1]], files, detach=False)[0]
-                index = option[2]
-            keys = _group(text, index)
+                tokens += _content_tokens(
+                    _inner(text, option), files, detach_floats=False
+                )[0]
+                index = option.after
+            keys = _braced_group(text, index)
             if keys is not None:
                 tokens += [
                     ("key", key.strip())
-                    for key in text[keys[0] : keys[1]].split(",")
+                    for key in _inner(text, keys).split(",")
                     if key.strip()
                 ]
-                index = keys[2]
+                index = keys.after
         elif name in _REFERENCE_COMMANDS:
             tokens.append(("cmd", name))
             if text[index : index + 1] == "*":
                 tokens.append(("sym", "*"))
                 index += 1
-            key = _group(text, index)
+            key = _braced_group(text, index)
             if key is not None:
-                tokens.append(("key", " ".join(text[key[0] : key[1]].split())))
-                index = key[2]
+                tokens.append(("key", " ".join(_inner(text, key).split())))
+                index = key.after
         else:
             tokens.append(("cmd", name))
     return tokens, floats
@@ -1071,8 +1104,12 @@ def _float_name(kind: str, tokens: tuple) -> str:
 
 
 def _content_problems(before: _Document, after: _Document, files) -> list[Problem]:
-    old, old_floats = _content(before.live[before.body_start :], files, detach=True)
-    new, new_floats = _content(after.live[after.body_start :], files, detach=True)
+    old, old_floats = _content_tokens(
+        before.live[before.body_start :], files, detach_floats=True
+    )
+    new, new_floats = _content_tokens(
+        after.live[after.body_start :], files, detach_floats=True
+    )
     problems = []
     if old != new:
         at = next(
