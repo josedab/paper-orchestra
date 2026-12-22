@@ -759,3 +759,33 @@ def test_every_argument_of_a_command_keeps_its_boundary(name, old, new):
     )
 
     assert found(problems) == [("format_content", "float_tokens")] * 2
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "link",
+    [
+        "\\href[page=2]{paper.pdf}{our results}",
+        "\\href {https://example.org/data}{our data}",
+        "\\href[page=2] {https://example.org/a%20b}{the mirror}",
+        "\\href%\n  {https://example.org/a%20b}{the mirror}",
+    ],
+    ids=["option", "space", "option_space_percent", "comment"],
+)
+def test_a_url_argument_is_found_after_an_option_or_a_space(name, link):
+    paper = section_draft(name).replace("We mask most adapter weights.", f"See {link}.")
+
+    for stage in ("sections", "refinement"):
+        assert check(literature_draft(name), paper, stage=stage) == ()
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+def test_a_space_before_a_url_argument_is_layout(name):
+    paper = section_draft(name).replace(
+        "We mask most adapter weights.",
+        "See \\href{https://example.org/a%20b}{our data} "
+        "and \\url{https://example.org/x%20y}.",
+    )
+    spaced = paper.replace("\\href{", "\\href {").replace("\\url{", "\\url {")
+
+    assert check(paper, spaced, stage="format") == ()
