@@ -40,6 +40,7 @@ def refine(
     formatting_review=NO_ISSUES,
     format_replies=(),
     max_reflections=1,
+    draft=DRAFT,
 ):
     candidates, reviews, format_replies = (
         iter(candidates),
@@ -81,7 +82,7 @@ def refine(
     (tmp_path / "citation_map.json").write_text(json.dumps(CITATION_MAP))
     (tmp_path / "log.md").write_text("Accuracy is 0.78.\n")
     (tmp_path / "guidelines.md").write_text("Eight pages.\n")
-    (tmp_path / "draft.tex").write_text(DRAFT)
+    (tmp_path / "draft.tex").write_text(draft)
     agent = ContentRefinementAgent(
         str(tmp_path / "log.md"),
         str(tmp_path / "citation_map.json"),
@@ -204,3 +205,25 @@ def test_an_accepted_repair_logs_the_plan_that_came_with_it(
 
     assert agent.current_tex == REVISED
     assert agent.worklogs["v1"]["agent_plan"] == {"plan": "repaired"}
+
+
+def test_a_format_pass_that_pads_a_table_with_empty_column_operands_is_accepted(
+    tmp_path, monkeypatch, fake_tex
+):
+    table = "\\begin{tabular}{lrr}\nA & 2 & 5 \\\\\n\\end{tabular}"
+    draft = document(f"Results \\citep{{Hu2022Lora}}.\n{table}")
+    padded = draft.replace("{lrr}", "{@{}lrr@{}}")
+
+    agent, _, _ = refine(
+        tmp_path,
+        monkeypatch,
+        [],
+        [GOOD],
+        formatting_review=TOO_WIDE,
+        format_replies=["```latex\n" + padded + "\n```"],
+        max_reflections=0,
+        draft=draft,
+    )
+
+    assert agent.current_tex.strip() == padded.strip()
+    assert agent.format_worklogs["v1"]["outcome"] == "ACCEPTED_COMPILE_SUCCESS"

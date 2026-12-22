@@ -691,3 +691,26 @@ def test_argument_boundaries_of_text_commands_are_content(name):
         "\\multicolumn{2}{c}", "\\multicolumn{2}{l}"
     )
     assert check(with_table(name, "lr"), multicolumn, stage="format") == ()
+
+
+def three_column_table(name, spec, multicolumn="c"):
+    table = (
+        f"\\begin{{table}}[t]\n\\begin{{tabular}}{{{spec}}}\n"
+        f"\\multicolumn{{3}}{{{multicolumn}}}{{Accuracy}} \\\\\n"
+        "A & 2 & 5 \\\\\nB & 7 & 9 \\\\\n\\end{tabular}\n"
+        "\\caption{Score change.}\n\\end{table}"
+    )
+    return section_draft(name).replace("We mask most adapter weights.", table)
+
+
+@pytest.mark.parametrize("name", ["cvpr2025", "iclr2025"])
+@pytest.mark.parametrize(
+    "spec, multicolumn",
+    [("@{}lrr@{}", "c"), ("l@{\\hspace{2pt}}rr", "c"), ("lrr", "@{}c@{}")],
+    ids=["outer_padding", "spacing_only", "multicolumn_padding"],
+)
+def test_a_column_operand_that_prints_nothing_is_layout(name, spec, multicolumn):
+    original = three_column_table(name, "lrr")
+    candidate = three_column_table(name, spec, multicolumn)
+
+    assert check(original, candidate, stage="format") == ()
