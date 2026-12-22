@@ -179,6 +179,25 @@ def test_a_semantic_scholar_error_object_fails_the_evaluation(
     assert not (tmp_path / "ground_truth.json").exists()
 
 
+@pytest.mark.xfail(
+    strict=True, reason="citation F1 reads a record without a paper id as a miss"
+)
+@pytest.mark.parametrize(
+    "record",
+    [{"paperId": None, "title": TITLE}, None],
+    ids=["null_paper_id", "not_an_object"],
+)
+def test_a_semantic_scholar_record_without_a_paper_id_fails_the_evaluation(
+    scholar, citation_steps, tmp_path, record
+):
+    scholar.replies = [{"total": 1, "offset": 0, "data": [record]}]
+
+    with pytest.raises(SemanticScholarError, match="paper id"):
+        evaluate(tmp_path)
+
+    assert not (tmp_path / "ground_truth.json").exists()
+
+
 def test_a_429_storm_that_asks_for_minutes_stops_at_once(
     scholar, citation_steps, tmp_path
 ):
