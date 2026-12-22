@@ -16,7 +16,12 @@ def prompts(monkeypatch, paper):
 
     def generate(model, parts, **kwargs):
         sent.append(parts)
-        return Path(paper.template).read_text()
+        return (
+            Path(paper.template)
+            .read_text()
+            .replace("\\section{Method}", "\\section{Method}\nWe mask weights.")
+            .replace("\\section{Introduction}", "\\section{Introduction}\nAdapters.")
+        )
 
     monkeypatch.setattr(section_writing_agent.llm, "generate", generate)
     return sent

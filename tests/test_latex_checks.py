@@ -263,9 +263,14 @@ def test_each_writer_may_fill_what_its_prompt_asks_for(name):
     [("booktabs", True), ("multirow,booktabs", True), ("fullpage", False)],
 )
 def test_a_writer_may_add_a_package_for_its_tables_but_not_its_layout(package, allowed):
-    literature = fill(template("iclr2025"), Introduction="Adapters are cheap.")
+    literature = fill(
+        template("iclr2025"),
+        Introduction="Adapters are cheap.",
+        **{"Related work": "Prior work is related."},
+    )
     sections = fill(
-        literature, **{"Experimental setup, results, and analysis": "\\toprule"}
+        literature,
+        **{**FILLED, "Experimental setup, results, and analysis": "\\toprule"},
     ).replace("\\usepackage{url}", f"\\usepackage{{url}}\n\\usepackage{{{package}}}")
 
     problems = check(literature, sections, stage="sections")

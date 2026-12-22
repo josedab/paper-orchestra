@@ -15,7 +15,7 @@
 import posixpath
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal, NamedTuple
@@ -26,6 +26,7 @@ Gate = Literal[
     "citations",
     "figures",
     "protected",
+    "completeness",
     "format_content",
     "repair",
 ]
@@ -182,7 +183,7 @@ _LITERATURE_SECTIONS = {"introduction", "related work", "related works"}
 _UNLOCKED_PACKAGES = set(
     "booktabs multirow makecell tabularx threeparttable siunitx array amsmath "
     "amssymb amsthm amsfonts mathtools bm nicefrac algorithm algorithmic "
-    "algpseudocode algorithm2e subcaption xcolor graphicx url".split()
+    "algpseudocode algorithm2e subcaption xcolor".split()
 )
 _USEPACKAGE = re.compile(r"\\usepackage\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
 _LEADING_LABELS = re.compile(r"^(?:\s*\\label\s*\{[^{}]*\})+")
@@ -610,13 +611,13 @@ def _find_graphic(target, prefixes, extensions, files) -> tuple[str | None, str]
     if target.startswith("/"):
         return None, "it is an absolute path"
     names = {path.as_posix() for path in files}
-    for prefix in ["", *prefixes]:
-        joined = posixpath.normpath(posixpath.join(prefix, target))
-        if joined == ".." or joined.startswith("../"):
-            return None, "it points outside the paper directory"
-        for name in [joined, *(joined + extension for extension in extensions)]:
-            if name in names:
-                return name, ""
+    for name in [target, *(target + extension for extension in extensions)]:
+        for prefix in ["", *prefixes]:
+            joined = posixpath.normpath(posixpath.join(prefix, name))
+            if joined == ".." or joined.startswith("../"):
+                return None, "it points outside the paper directory"
+            if joined in names:
+                return joined, ""
     searched = ", ".join(repr(prefix) for prefix in ["", *prefixes])
     return None, f"no such file in {searched}"
 
@@ -687,27 +688,42 @@ def _comparable_preamble(
         parts += [text[cursor:start], replacement]
         cursor = end
     parts.append(text[cursor:])
-    preamble = _USEPACKAGE.sub(
-        lambda match: (
-            ""
-            if {name.strip() for name in match.group(1).split(",")}
-            <= _UNLOCKED_PACKAGES
-            else match.group(0)
-        ),
-        "".join(parts),
-    )
-    return " ".join(preamble.split())
+    return "".join(parts)
 
 
-def _locked_preamble(before: _Document, after: _Document, free=None) -> list[Problem]:
+def _locked_preamble(
+    before: _Document, after: _Document, free=None, new_packages: bool = True
+) -> list[Problem]:
     free = free or {}
-    if _comparable_preamble(before, free) == _comparable_preamble(after, free):
+    original = _comparable_preamble(before, free)
+    candidate = _comparable_preamble(after, free)
+    if new_packages:
+        loaded = {
+            " ".join(match.group(0).split()) for match in _USEPACKAGE.finditer(original)
+        }
+        candidate = _USEPACKAGE.sub(
+            lambda match: (
+                ""
+                if " ".join(match.group(0).split()) not in loaded
+                and {name.strip() for name in match.group(1).split(",")}
+                <= _UNLOCKED_PACKAGES
+                else match.group(0)
+            ),
+            candidate,
+        )
+    if " ".join(original.split()) == " ".join(candidate.split()):
         return []
+    allowed = (
+        ", except that new \\usepackage lines may load "
+        + ", ".join(sorted(_UNLOCKED_PACKAGES))
+        if new_packages
+        else ""
+    )
     return [
         Problem(
             "protected",
             "preamble",
-            "the preamble (everything before \\begin{document}) must stay exactly as in the input",
+            f"the preamble (everything before \\begin{{document}}) must stay exactly as in the input{allowed}",
         )
     ]
 
@@ -724,8 +740,27 @@ def _locked_bibliography(before: _Document, after: _Document) -> list[Problem]:
     ]
 
 
+def _unfilled(document: _Document, sections) -> list[Problem]:
+    return [
+        Problem(
+            "completeness",
+            "unfilled",
+            f"section '{section.title}' still holds no text or only its template placeholder; write it",
+        )
+        for section in sections
+        if _is_empty(document, section.header_end, section.end)
+    ]
+
+
 def _literature_problems(before: _Document, after: _Document) -> list[Problem]:
-    problems = _locked_preamble(before, after)
+    problems = _locked_preamble(before, after, new_packages=False) + _unfilled(
+        after,
+        [
+            section
+            for section in after.sections
+            if section.title.lower() in _LITERATURE_SECTIONS
+        ],
+    )
     if before.fixed(before.body_start, before.first_slot) != after.fixed(
         after.body_start, after.first_slot
     ):
@@ -792,7 +827,17 @@ def _sections_problems(before: _Document, after: _Document) -> list[Problem]:
             in placeholders
         ):
             free[command] = "value"
-    problems = _locked_preamble(before, after, free)
+    problems = _locked_preamble(before, after, free) + _unfilled(after, after.sections)
+    if after.abstract is not None and _is_empty(
+        after, after.abstract.start, after.abstract.end
+    ):
+        problems.append(
+            Problem(
+                "completeness",
+                "unfilled",
+                "the abstract still holds no text or only its template placeholder; write it",
+            )
+        )
     if before.abstract is not None and not _is_empty(
         before, before.abstract.start, before.abstract.end
     ):
@@ -877,6 +922,11 @@ _TABLE_OPERANDS = {
     "array": "om",
 }
 _BOX_OPERANDS = {"minipage": "ooom", "subfigure": "om", "subtable": "om"}
+_MATH_ENVIRONMENTS = {
+    f"{name}{star}"
+    for name in ("equation", "align", "gather", "multline", "eqnarray", "flalign")
+    for star in ("", "*")
+} | {"math", "displaymath", "alignat", "alignat*"}
 _ROW_ENVIRONMENTS = (
     set(_TABLE_OPERANDS)
     | {
@@ -967,14 +1017,28 @@ _Float = tuple[str, tuple[_Token, ...]]
 
 
 def _content_tokens(
-    text: str, files: frozenset[PurePosixPath], detach_floats: bool
+    text: str, figure: Callable[[str], str], detach_floats: bool
 ) -> tuple[list[_Token], Counter[_Float]]:
     tokens, floats, rows, index = [], Counter(), [], 0
-    graphics = {graphic.position: graphic for graphic in _includegraphics(text)}
+    inline_math, display_math, math_environments = False, False, 0
     while index < len(text):
         character = text[index]
+        in_math = inline_math or display_math or math_environments > 0
+        if character in "{}" and in_math:
+            tokens.append(("sym", character))
+            index += 1
+            continue
         if character.isspace() or character in "~{}":
             index += 1
+            continue
+        if character == "$":
+            display = text[index : index + 2] == "$$"
+            if display:
+                display_math = not display_math
+            else:
+                inline_math = not inline_math
+            tokens.append(("sym", "$$" if display else "$"))
+            index += 2 if display else 1
             continue
         if character != "\\":
             match = _TOKEN.match(text, index)
@@ -984,6 +1048,10 @@ def _content_tokens(
         word = _CONTROL_WORD.match(text, index)
         if word is None:
             symbol, index = text[index : index + 2], index + 2
+            if symbol in ("\\(", "\\)"):
+                inline_math = symbol == "\\("
+            elif symbol in ("\\[", "\\]"):
+                display_math = symbol == "\\["
             if symbol == "\\\\":
                 index = _skip_options(text, index + (text[index : index + 1] == "*"), 1)
                 if rows:
@@ -1002,7 +1070,7 @@ def _content_tokens(
                 start = _skip_options(text, index, 1)
                 closing = _matching_end(text, label, start)
                 end, index = closing.start, closing.end
-                inner, _ = _content_tokens(text[start:end], files, detach_floats=False)
+                inner, _ = _content_tokens(text[start:end], figure, detach_floats=False)
                 floats[(label.rstrip("*"), tuple(inner))] += 1
             elif label in _WRAPPER_ENVIRONMENTS or label in _FLOATS:
                 continue
@@ -1014,6 +1082,8 @@ def _content_tokens(
                     rows.pop()
             else:
                 tokens.append((name, label))
+                if label in _MATH_ENVIRONMENTS:
+                    math_environments += 1 if name == "begin" else -1
                 if name == "begin":
                     index = _skip(text, index, _BOX_OPERANDS.get(label, ""))
                     if label in _ROW_ENVIRONMENTS:
@@ -1052,14 +1122,7 @@ def _content_tokens(
                 index = options.after
             target = _braced_group(text, index)
             if target is not None:
-                graphic = graphics.get(word.start())
-                path = (
-                    graphic
-                    and _find_graphic(
-                        graphic.target, graphic.prefixes, graphic.extensions, files
-                    )[0]
-                )
-                tokens.append(("file", path or _inner(text, target).strip()))
+                tokens.append(("file", figure(_inner(text, target).strip().strip('"'))))
                 index = target.after
         elif _CITE_COMMAND.fullmatch(name) and name.lower() not in _NOT_CITE_COMMANDS:
             tokens.append(("cmd", name))
@@ -1071,7 +1134,7 @@ def _content_tokens(
                 if option is None:
                     break
                 tokens += _content_tokens(
-                    _inner(text, option), files, detach_floats=False
+                    _inner(text, option), figure, detach_floats=False
                 )[0]
                 index = option.after
             keys = _braced_group(text, index)
@@ -1103,12 +1166,24 @@ def _float_name(kind: str, tokens: tuple) -> str:
     return f"a {kind} without a label"
 
 
+def _figure_paths(document: _Document, files) -> Callable[[str], str]:
+    paths = list(_command_arguments(document.live, "graphicspath"))
+    extensions = list(_command_arguments(document.live, "DeclareGraphicsExtensions"))
+    prefixes = re.findall(r"\{([^{}]*)\}", paths[-1][1]) if paths else []
+    search = (
+        [ext.strip() for ext in extensions[-1][1].split(",") if ext.strip()]
+        if extensions
+        else _GRAPHICS_EXTENSIONS
+    )
+    return lambda target: _find_graphic(target, prefixes, search, files)[0] or target
+
+
 def _content_problems(before: _Document, after: _Document, files) -> list[Problem]:
     old, old_floats = _content_tokens(
-        before.live[before.body_start :], files, detach_floats=True
+        before.live[before.body_start :], _figure_paths(before, files), True
     )
     new, new_floats = _content_tokens(
-        after.live[after.body_start :], files, detach_floats=True
+        after.live[after.body_start :], _figure_paths(after, files), True
     )
     problems = []
     if old != new:

@@ -136,7 +136,9 @@ def run_real_literature_agent(monkeypatch, titles):
 
     def synthesize(self, outline, papers, cutoff_date):
         synthesized.append([paper.title for paper in papers])
-        return self.context_files["template.tex"]
+        return self.context_files["template.tex"].replace(
+            "Introduction here.", "Adapters train few weights."
+        )
 
     monkeypatch.setattr(paper_writer, "HybridLiteratureAgent", agent)
     monkeypatch.setattr(agent, "_collect_search_tasks", lambda self, outline: [task])

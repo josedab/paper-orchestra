@@ -12,6 +12,13 @@ pytestmark = pytest.mark.usefixtures("hermetic", "fake_tex")
 TITLE = "LoRA: Low-Rank Adaptation of Large Language Models"
 
 
+def introduced(agent):
+    return agent.context_files["template.tex"].replace(
+        "\\section{Introduction}",
+        "\\section{Introduction}\nAdapters train few weights.",
+    )
+
+
 def literature_agent(paper, tmp_path):
     return HybridLiteratureAgent(
         idea_path=paper.idea,
@@ -56,7 +63,7 @@ def test_failed_search_tasks_are_counted_and_permanent_ones_are_not_retried(
     monkeypatch.setattr(
         HybridLiteratureAgent,
         "_synthesize_content",
-        lambda agent, outline, papers, cutoff_date: agent.context_files["template.tex"],
+        lambda agent, outline, papers, cutoff_date: introduced(agent),
     )
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
     fake_s2.replies[TITLE] = [fake_s2.answer(data=[fake_s2.record(TITLE)])]
@@ -86,7 +93,7 @@ def run_with_candidates(paper, tmp_path, monkeypatch, candidates):
     monkeypatch.setattr(
         HybridLiteratureAgent,
         "_synthesize_content",
-        lambda agent, outline, papers, cutoff_date: agent.context_files["template.tex"],
+        lambda agent, outline, papers, cutoff_date: introduced(agent),
     )
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
     agent = literature_agent(paper, tmp_path)
@@ -165,7 +172,7 @@ def test_a_discovery_reply_without_a_candidates_list_is_a_failed_search_task(
     monkeypatch.setattr(
         HybridLiteratureAgent,
         "_synthesize_content",
-        lambda agent, outline, papers, cutoff_date: agent.context_files["template.tex"],
+        lambda agent, outline, papers, cutoff_date: introduced(agent),
     )
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
     fake_s2.replies[TITLE] = [fake_s2.answer(data=[fake_s2.record(TITLE)])]
@@ -205,6 +212,7 @@ def test_a_literature_draft_that_keeps_failing_the_checks_fails_its_stage(
     edited = (
         open(paper.template)
         .read()
+        .replace("\\section{Introduction}", "\\section{Introduction}\nAdapters help.")
         .replace("\\section{Method}", "\\section{Method}\nA method nobody asked for.")
     )
     notes = []

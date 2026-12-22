@@ -97,8 +97,8 @@ def real_section_writer(monkeypatch, template_dir, *drafts):
 
 def section_draft(key):
     return SECTION_TEMPLATE.replace(
-        "Methodology here.", f"We mask most weights \\cite{{{key}}}."
-    )
+        "Introduction here.", "Adapters train few weights."
+    ).replace("Methodology here.", f"We mask most weights \\cite{{{key}}}.")
 
 
 def test_a_section_draft_that_keeps_failing_the_checks_fails_its_stage(

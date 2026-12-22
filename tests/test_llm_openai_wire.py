@@ -21,7 +21,13 @@ PAPER_TEXT = (
 
 
 def test_section_writing(openai_wire, golden, paper, tmp_path, fake_tex):
-    openai_wire.reply_text = f"```latex\n{Path(paper.template).read_text()}```"
+    filled = (
+        Path(paper.template)
+        .read_text()
+        .replace("\\section{Method}", "\\section{Method}\nWe mask weights.")
+        .replace("\\section{Introduction}", "\\section{Introduction}\nAdapters.")
+    )
+    openai_wire.reply_text = f"```latex\n{filled}```"
     SectionWritingAgent(
         outline_path=paper.outline,
         template_path=paper.template,
