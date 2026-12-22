@@ -934,8 +934,12 @@ else:
                                 st.write(f"**Outcome:** {entry.get('outcome')}")
                                 judge = entry.get("judge", {})
                                 st.write(f"**Judge:** {judge.get('reviewer_model')}")
-                                st.write(f"**Old shown first:** {judge.get('old_first')}")
-                                st.write(f"**New shown first:** {judge.get('new_first')}")
+                                st.write(
+                                    f"**Old shown first:** {judge.get('old_first')}"
+                                )
+                                st.write(
+                                    f"**New shown first:** {judge.get('new_first')}"
+                                )
 
                                 if "scores_before" in entry and "scores_after" in entry:
                                     st.markdown("**Scores:**")

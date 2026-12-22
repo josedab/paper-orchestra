@@ -36,6 +36,7 @@ from methods.run_report import StageOutcome, describe
 from methods.rewrite_gate import Rejected, gate_rewrite
 
 JUDGE_ASKS_PER_ORDER = 3
+TIES_ALLOWED_PER_ORDER = 1
 
 
 class ReviewFailed(RuntimeError):
@@ -117,10 +118,6 @@ def compare_versions(
 def judge_revision(
     old_tex: str, new_tex: str, compare: Callable[[str, str], str]
 ) -> tuple[str, dict]:
-    """Accept only if no answer prefers the old version and each order has at
-    least two answers for the new one. With independent answers, a revision that
-    changed nothing passes at most 2.56% of the time whatever the judge's tie
-    rate, and 1.56% of the time for a judge that flips a coin."""
     verdicts = {"old_first": [], "new_first": []}
     try:
         for _ in range(JUDGE_ASKS_PER_ORDER):
@@ -131,7 +128,7 @@ def judge_revision(
                 {"A": "new", "B": "old"}.get(compare(new_tex, old_tex), "tie")
             )
             if any(
-                "old" in answers or answers.count("tie") > 1
+                "old" in answers or answers.count("tie") > TIES_ALLOWED_PER_ORDER
                 for answers in verdicts.values()
             ):
                 return "REJECTED_NOT_PREFERRED", verdicts
@@ -327,12 +324,6 @@ Respond in JSON format with the following structure:
         }
 
     def run(self, texfile_path: str) -> str:
-        """
-        Main execution loop:
-        1. Compile Initial Draft -> Review.
-        2. Refine -> Gates -> Pairwise judge -> Review the accepted version.
-        3. Stop at the first revision the judge does not accept, or after max_reflections.
-        """
         self.current_tex = self._read_file(texfile_path)
         worklog_save_path = os.path.join(
             self.work_dir, "content_refinement_worklog.json"
